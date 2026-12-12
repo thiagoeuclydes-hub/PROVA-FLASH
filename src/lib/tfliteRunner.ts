@@ -104,7 +104,7 @@ export async function loadExternalTfliteModel(
   url: string = DEFAULT_TFLITE_MODEL_URL,
   forceReload = false
 ): Promise<TfliteModelLoadResult> {
-  if (!forceReload && cachedEntry && cachedEntry.url === url) {
+  if (!forceReload && cachedEntry && (cachedEntry.url === url || cachedEntry.url.startsWith('local:'))) {
     return {
       status: 'loaded',
       metadata: cachedEntry.metadata,
@@ -195,6 +195,52 @@ export async function loadExternalTfliteModel(
 
   inflightLoad = promise;
   return promise;
+}
+
+export async function loadTfliteModelFromFile(file: File): Promise<TfliteModelLoadResult> {
+  const sourceLabel = `local:${file.name}`;
+  try {
+    await ensureTfliteRuntimeReady();
+    const buffer = await file.arrayBuffer();
+    if (looksLikeHtmlDocument(buffer)) {
+      return {
+        status: 'error',
+        url: sourceLabel,
+        message: `O arquivo "${file.name}" não parece ser um modelo .tflite válido.`,
+      };
+    }
+
+    const model = await tflite.loadTFLiteModel(buffer);
+    const metadata: TfliteModelMetadata = {
+      url: sourceLabel,
+      byteSize: buffer.byteLength,
+      inputs: model.inputs.map((info) => ({
+        name: info.name,
+        shape: [...(info.shape ?? [])],
+        dtype: String(info.dtype),
+      })),
+      outputs: model.outputs.map((info) => ({
+        name: info.name,
+        shape: [...(info.shape ?? [])],
+        dtype: String(info.dtype),
+      })),
+      loadedAt: Date.now(),
+    };
+
+    cachedEntry = { url: sourceLabel, model, metadata };
+    return {
+      status: 'loaded',
+      metadata,
+      model,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Erro desconhecido ao abrir .tflite.';
+    return {
+      status: 'error',
+      url: sourceLabel,
+      message: `Erro ao carregar "${file.name}": ${msg}`,
+    };
+  }
 }
 
 interface ResolvedInputLayout {

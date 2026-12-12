@@ -35,11 +35,13 @@ import {
 import {
   DEFAULT_TFLITE_MODEL_URL,
   loadExternalTfliteModel,
+  loadTfliteModelFromFile,
   runTfliteInferenceOnImage,
   TfliteModelNotFoundError,
   type TfliteModelMetadata,
   type TfliteOutputTensorData,
 } from '../lib/tfliteRunner';
+import { readAnswerSheetOmrFromDataUrl } from '../lib/omrReader';
 import { AnswerBadges } from './AnswerBadges';
 
 export interface SaveResultOptions {
@@ -301,67 +303,166 @@ export function ScannerTab({
     };
   }, [refreshTfliteModel, stopCamera]);
 
+  const handleUploadTfliteFile = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+
+      setModelStatus('loading');
+      setModelMessage(`Carregando ${file.name}...`);
+      const res = await loadTfliteModelFromFile(file);
+      if (res.status === 'loaded') {
+        setModelStatus('loaded');
+        setModelMetadata(res.metadata);
+        const inputSummary = res.metadata.inputs
+          .map((i) => `[${i.shape.join('×')}] ${i.dtype}`)
+          .join(', ');
+        setModelMessage(
+          `Modelo "${file.name}" pronto (${Math.round(res.metadata.byteSize / 1024)} KB · entrada ${inputSummary})`
+        );
+        onNotify(`Modelo "${file.name}" carregado no navegador!`, 'success');
+      } else {
+        setModelStatus('error');
+        setModelMetadata(null);
+        setModelMessage(res.message);
+        onNotify(res.message, 'error');
+      }
+    },
+    [onNotify]
+  );
+
   const totals = useMemo(() => computeGradeTotals(scannedAnswers, exam), [scannedAnswers, exam]);
+
+  const gradeSheetImage = useCallback(
+    async (
+      dataUrl: string,
+      targetExam: Exam
+    ): Promise<{
+      answers: ScannedAnswer[];
+      source: 'tflite' | 'omr' | 'manual';
+      omrDetected: boolean;
+      openCount: number;
+      objectiveReadCount: number;
+      inference?: {
+        inferenceMs: number;
+        decodedFromModel: boolean;
+        outputs: TfliteOutputTensorData[];
+      };
+    }> => {
+      try {
+        const result = await runTfliteInferenceOnImage(dataUrl, targetExam);
+        setModelStatus('loaded');
+        setModelMetadata(result.modelMetadata);
+
+        if (result.decodedFromModel) {
+          return {
+            answers: result.answers,
+            source: 'tflite',
+            omrDetected: true,
+            openCount: targetExam.questions.filter((q) => q.type === 'open').length,
+            objectiveReadCount: result.answers.filter((a) => a.type === 'objective' && a.selected)
+              .length,
+            inference: {
+              inferenceMs: result.inferenceMs,
+              decodedFromModel: result.decodedFromModel,
+              outputs: result.outputs,
+            },
+          };
+        }
+
+        const omr = await readAnswerSheetOmrFromDataUrl(dataUrl, targetExam);
+        return {
+          answers: omr.detected ? omr.answers : result.answers,
+          source: omr.detected ? 'omr' : 'tflite',
+          omrDetected: omr.detected,
+          openCount: omr.openCount,
+          objectiveReadCount: omr.objectiveReadCount,
+          inference: {
+            inferenceMs: result.inferenceMs,
+            decodedFromModel: result.decodedFromModel,
+            outputs: result.outputs,
+          },
+        };
+      } catch (err) {
+        if (err instanceof TfliteModelNotFoundError) {
+          setModelStatus('missing');
+          setModelMetadata(null);
+          setModelMessage(err.message);
+
+          const omr = await readAnswerSheetOmrFromDataUrl(dataUrl, targetExam);
+          if (omr.detected) {
+            return {
+              answers: omr.answers,
+              source: 'omr',
+              omrDetected: true,
+              openCount: omr.openCount,
+              objectiveReadCount: omr.objectiveReadCount,
+            };
+          }
+          return {
+            answers: createBlankScannedAnswers(targetExam),
+            source: 'manual',
+            omrDetected: false,
+            openCount: omr.openCount,
+            objectiveReadCount: 0,
+          };
+        }
+        throw err;
+      }
+    },
+    []
+  );
 
   const analyzeImageWithTflite = useCallback(
     async (dataUrl: string, targetExam: Exam) => {
       setIsAnalyzing(true);
       setSavedSuccess(false);
       setLastInference(null);
-      setScanStatusLabel('Executando /modelo.tflite...');
+      setScanStatusLabel('Lendo cartão-resposta...');
 
       try {
-        const result = await runTfliteInferenceOnImage(dataUrl, targetExam);
-        setModelStatus('loaded');
-        setModelMetadata(result.modelMetadata);
-        setLastInference({
-          inferenceMs: result.inferenceMs,
-          decodedFromModel: result.decodedFromModel,
-          outputs: result.outputs,
-        });
+        const graded = await gradeSheetImage(dataUrl, targetExam);
+        if (graded.inference) {
+          setLastInference(graded.inference);
+        }
         setStudentName('');
         setStudentCode('');
-        setScannedAnswers(result.answers);
+        setScannedAnswers(graded.answers);
 
-        if (result.decodedFromModel) {
+        if (graded.source === 'tflite' && graded.inference?.decodedFromModel) {
           setScanStatusLabel(
-            `Lido via /modelo.tflite (${result.inferenceMs} ms) · ${targetExam.id}`
+            `Lido via TFLite (${graded.inference.inferenceMs} ms) · ${targetExam.id}`
           );
-          onNotify('Cartão analisado pelo modelo local! Confira e salve a nota.', 'success');
+          onNotify('Cartão analisado pelo modelo .tflite! Confira e salve a nota.', 'success');
+        } else if (graded.source === 'omr') {
+          setScanStatusLabel(`Leitura óptica local · ${targetExam.id}`);
+          if (graded.openCount > 0) {
+            onNotify(
+              `${graded.objectiveReadCount} objetiva(s) lida(s) automaticamente! Confira as questões abertas e salve.`,
+              'success'
+            );
+          } else {
+            onNotify('Bolinhas lidas automaticamente! Confira e salve a nota.', 'success');
+          }
         } else {
-          setScanStatusLabel(
-            `Inferência concluída (${result.inferenceMs} ms) · Conferência manual`
-          );
+          setScanStatusLabel(`Conferência manual · ${targetExam.id}`);
           onNotify(
-            'Modelo /modelo.tflite executado. Confira os tensores de saída e marque as respostas.',
-            'info'
+            'QR Code não localizado na folha — confira as respostas manualmente antes de salvar.',
+            'warning'
           );
         }
       } catch (err) {
-        if (err instanceof TfliteModelNotFoundError) {
-          setModelStatus('missing');
-          setModelMetadata(null);
-          setModelMessage(err.message);
-          setStudentName('');
-          setStudentCode('');
-          setScannedAnswers(createBlankScannedAnswers(targetExam));
-          setScanStatusLabel(`Conferência manual · ${targetExam.id}`);
-          onNotify(
-            'Modelo /modelo.tflite não encontrado: preencha manualmente ou adicione public/modelo.tflite.',
-            'warning'
-          );
-          return;
-        }
         const message =
-          err instanceof Error ? err.message : 'Erro ao executar inferência no modelo .tflite.';
-        setScanStatusLabel('Falha na inferência TFLite');
+          err instanceof Error ? err.message : 'Erro ao executar leitura do cartão-resposta.';
+        setScanStatusLabel('Falha na leitura');
         onNotify(message, 'error');
       } finally {
         setIsAnalyzing(false);
         isProcessingRef.current = false;
       }
     },
-    [onNotify]
+    [gradeSheetImage, onNotify]
   );
 
   const processBatchQueue = useCallback(
@@ -394,15 +495,12 @@ export function ScannerTab({
             }
             lastExamId = targetExam.id;
 
-            const result = await runTfliteInferenceOnImage(item.dataUrl, targetExam);
-            setModelStatus('loaded');
-            setModelMetadata(result.modelMetadata);
-
-            const itemTotals = computeGradeTotals(result.answers, targetExam);
+            const graded = await gradeSheetImage(item.dataUrl, targetExam);
+            const itemTotals = computeGradeTotals(graded.answers, targetExam);
             const cleanName = 'ALUNO SEM NOME';
 
             let nextStatus: BatchItemStatus = 'graded';
-            if (autoSaveEnabled) {
+            if (autoSaveEnabled && graded.source !== 'manual') {
               const savedOk = await onSaveResult(
                 {
                   examId: targetExam.id,
@@ -413,7 +511,7 @@ export function ScannerTab({
                   correctCount: itemTotals.correctCount,
                   wrongCount: itemTotals.wrongCount,
                   totalQuestions: targetExam.questions.length,
-                  answers: result.answers,
+                  answers: graded.answers,
                 },
                 { photoDataUrl: item.dataUrl, silent: true }
               );
@@ -439,7 +537,11 @@ export function ScannerTab({
                       correctCount: itemTotals.correctCount,
                       wrongCount: itemTotals.wrongCount,
                       totalQuestions: targetExam.questions.length,
-                      answers: result.answers,
+                      answers: graded.answers,
+                      errorMessage:
+                        graded.source === 'manual'
+                          ? 'QR Code não localizado — preencha no modo 1 cartão.'
+                          : undefined,
                     }
                   : p
               )
@@ -447,19 +549,11 @@ export function ScannerTab({
           } catch (err) {
             errorCount += 1;
             const msg = err instanceof Error ? err.message : 'Erro ao processar foto.';
-            if (err instanceof TfliteModelNotFoundError) {
-              setModelStatus('missing');
-              setModelMetadata(null);
-              setModelMessage(err.message);
-            }
             setBatchItems((prev) =>
               prev.map((p) =>
                 p.id === item.id ? { ...p, status: 'error', errorMessage: msg } : p
               )
             );
-            if (err instanceof TfliteModelNotFoundError) {
-              break;
-            }
           }
 
           await new Promise((r) => setTimeout(r, 80));
@@ -470,7 +564,7 @@ export function ScannerTab({
         }
 
         if (correctedCount > 0) {
-          if (autoSaveEnabled) {
+          if (autoSaveEnabled && savedCount > 0) {
             onNotify(
               `${savedCount} gabarito(s) corrigido(s) e salvo(s)!${
                 errorCount > 0 ? ` (${errorCount} com erro)` : ''
@@ -478,17 +572,17 @@ export function ScannerTab({
               errorCount > 0 ? 'warning' : 'success'
             );
           } else {
-            onNotify(`${correctedCount} gabarito(s) corrigido(s). Confira e salve!`, 'success');
+            onNotify(`${correctedCount} gabarito(s) lido(s). Confira e salve!`, 'success');
           }
         } else if (errorCount > 0) {
-          onNotify(`Não foi possível corrigir ${errorCount} foto(s).`, 'error');
+          onNotify(`Não foi possível processar ${errorCount} foto(s).`, 'error');
         }
       } finally {
         batchRunningRef.current = false;
         setIsBatchProcessing(false);
       }
     },
-    [allExams, exam, onNotify, onSaveResult, onSelectExamByCode]
+    [allExams, exam, gradeSheetImage, onNotify, onSaveResult, onSelectExamByCode]
   );
 
   const enqueueBatchFiles = useCallback(
@@ -927,7 +1021,11 @@ export function ScannerTab({
             <p className="text-xs font-bold">
               Modelo local TFLite (<span className="font-mono">{DEFAULT_TFLITE_MODEL_URL}</span>)
             </p>
-            <p className="text-xs opacity-85 break-words">{modelMessage}</p>
+            <p className="text-xs opacity-85 break-words">
+              {modelStatus === 'missing'
+                ? 'Sem /modelo.tflite publicado — usando leitura óptica local das bolinhas automaticamente.'
+                : modelMessage}
+            </p>
             {modelMetadata && modelMetadata.outputs.length > 0 && (
               <p className="text-[11px] font-mono opacity-75 mt-0.5">
                 Saída:{' '}
@@ -939,15 +1037,28 @@ export function ScannerTab({
           </div>
         </div>
 
-        <button
-          type="button"
-          disabled={modelStatus === 'loading'}
-          onClick={() => void refreshTfliteModel(true)}
-          className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-60 border border-slate-300 text-slate-800 text-xs font-semibold flex items-center gap-1.5 shrink-0 transition-colors"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${modelStatus === 'loading' ? 'animate-spin' : ''}`} />
-          <span>Recarregar modelo</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <label className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors">
+            <Upload className="w-3.5 h-3.5" />
+            <span>Carregar .tflite</span>
+            <input
+              type="file"
+              accept=".tflite"
+              onChange={(e) => void handleUploadTfliteFile(e)}
+              className="hidden"
+            />
+          </label>
+
+          <button
+            type="button"
+            disabled={modelStatus === 'loading'}
+            onClick={() => void refreshTfliteModel(true)}
+            className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-60 border border-slate-300 text-slate-800 text-xs font-semibold flex items-center gap-1.5 transition-colors"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${modelStatus === 'loading' ? 'animate-spin' : ''}`} />
+            <span>Recarregar /modelo.tflite</span>
+          </button>
+        </div>
       </div>
 
       {scanMode === 'batch' ? (
