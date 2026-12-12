@@ -1,0 +1,7 @@
+{
+  "name": "Remix Correção \u0026 Prova Flash",
+  "description": "Plataforma para professores criarem gabaritos, imprimirem cartões-resposta A5 com QR Code e corrigirem provas pela câmera.",
+  "requestFramePermissions": [
+    "camera"
+  ]
+}

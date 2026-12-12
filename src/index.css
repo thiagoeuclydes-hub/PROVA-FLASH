@@ -1,0 +1,64 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes scanLine {
+  0%, 100% {
+    transform: translateY(0%);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translateY(280px);
+    opacity: 1;
+  }
+}
+
+.scanner-laser {
+  animation: scanLine 2.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scanner-laser {
+    animation: none;
+  }
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  #printable-sheet,
+  #printable-sheet * {
+    visibility: visible;
+  }
+  #printable-sheet {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 148mm;
+    min-height: 210mm;
+    margin: 0 !important;
+    padding: 8mm !important;
+    box-shadow: none !important;
+    border: none !important;
+    background: #ffffff !important;
+    z-index: 9999;
+  }
+  @page {
+    size: A5 portrait;
+    margin: 0;
+  }
+}

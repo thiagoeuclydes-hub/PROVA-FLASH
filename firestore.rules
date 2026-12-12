@@ -1,0 +1,164 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core security primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidExamCode(id) {
+      return id is string && id.size() >= 3 && id.size() <= 32 && id.matches('^[A-Z0-9\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isExamOwner(examId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/exams/$(examId))
+        && get(/databases/$(database)/documents/exams/$(examId)).data.ownerId == request.auth.uid;
+    }
+
+    function isValidExam(data, examId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'title', 'subject', 'studentClass',
+        'totalScore', 'questions', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'title', 'subject', 'studentClass',
+        'totalScore', 'questions', 'createdAt', 'updatedAt'
+      ])
+      && isValidExamCode(data.id)
+      && data.id == examId
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+      && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80
+      && data.studentClass is string && data.studentClass.size() >= 1 && data.studentClass.size() <= 60
+      && (data.totalScore is int || data.totalScore is float)
+      && data.totalScore >= 1 && data.totalScore <= 100
+      && data.questions is list
+      && data.questions.size() >= 1 && data.questions.size() <= 30
+      && data.questions[0] is map
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidExamResult(data, examId, resultId) {
+      return data.keys().hasAll([
+        'id', 'examId', 'ownerId', 'studentName', 'score', 'totalScore',
+        'correctCount', 'wrongCount', 'totalQuestions', 'answers',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'examId', 'ownerId', 'studentName', 'studentCode', 'score', 'totalScore',
+        'correctCount', 'wrongCount', 'totalQuestions', 'answers',
+        'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.id == resultId
+      && isValidExamCode(data.examId)
+      && data.examId == examId
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 80
+      && (!data.keys().hasAny(['studentCode']) || (data.studentCode is string && data.studentCode.size() <= 16))
+      && (data.score is int || data.score is float) && data.score >= 0 && data.score <= 1000
+      && (data.totalScore is int || data.totalScore is float) && data.totalScore >= 1 && data.totalScore <= 1000
+      && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 100
+      && data.wrongCount is int && data.wrongCount >= 0 && data.wrongCount <= 100
+      && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 100
+      && data.answers is list
+      && data.answers.size() >= 1 && data.answers.size() <= 30
+      && data.answers[0] is map
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    match /exams/{examId} {
+      allow get: if isSignedIn()
+        && isValidExamCode(examId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidExamCode(examId)
+        && isValidExam(incoming(), examId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidExamCode(examId)
+        && isValidExam(incoming(), examId)
+        && existing().ownerId == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'subject', 'studentClass', 'totalScore', 'questions', 'updatedAt'
+        ]);
+
+      allow delete: if isSignedIn()
+        && isValidExamCode(examId)
+        && existing().ownerId == request.auth.uid;
+
+      match /results/{resultId} {
+        allow get: if isSignedIn()
+          && isValidExamCode(examId)
+          && isValidId(resultId)
+          && existing().ownerId == request.auth.uid
+          && isExamOwner(examId);
+
+        allow list: if isSignedIn()
+          && existing().ownerId == request.auth.uid
+          && isExamOwner(examId);
+
+        allow create: if isSignedIn()
+          && isValidExamCode(examId)
+          && isValidId(resultId)
+          && isValidExamResult(incoming(), examId, resultId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isExamOwner(examId);
+
+        allow update: if isSignedIn()
+          && isValidExamCode(examId)
+          && isValidId(resultId)
+          && isValidExamResult(incoming(), examId, resultId)
+          && existing().ownerId == request.auth.uid
+          && incoming().id == existing().id
+          && incoming().examId == existing().examId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'studentName', 'studentCode', 'score', 'correctCount', 'wrongCount', 'answers', 'updatedAt'
+          ])
+          && isExamOwner(examId);
+
+        allow delete: if isSignedIn()
+          && isValidExamCode(examId)
+          && isValidId(resultId)
+          && existing().ownerId == request.auth.uid
+          && isExamOwner(examId);
+      }
+    }
+  }
+}

@@ -1,0 +1,169 @@
+{
+  "entities": {
+    "Exam": {
+      "title": "Exam",
+      "description": "An exam definition containing metadata, total score, and official answer key (objective and 32-char open questions).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9\\-]+$",
+          "description": "Unique exam code (e.g., PRV-8A4K2) encoded in the answer sheet QR Code."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the teacher who created the exam."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Exam title printed on the answer sheet."
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "School subject name."
+        },
+        "studentClass": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Class or grade identifier."
+        },
+        "totalScore": {
+          "type": "number",
+          "description": "Maximum total score for the exam (e.g. 10)."
+        },
+        "questions": {
+          "type": "array",
+          "description": "Ordered list of 5 to 30 questions with type and answer key."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "subject",
+        "studentClass",
+        "totalScore",
+        "questions",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ExamResult": {
+      "title": "ExamResult",
+      "description": "A graded student answer sheet record linked to a specific exam.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique result identifier."
+        },
+        "examId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9\\-]+$",
+          "description": "Parent exam ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the teacher who owns the parent exam."
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Student name detected from the 16-box header or entered manually."
+        },
+        "studentCode": {
+          "type": "string",
+          "maxLength": 16,
+          "description": "Optional 4-digit student roll or registration number."
+        },
+        "score": {
+          "type": "number",
+          "description": "Final computed score."
+        },
+        "totalScore": {
+          "type": "number",
+          "description": "Maximum possible score for the exam."
+        },
+        "correctCount": {
+          "type": "integer",
+          "description": "Number of questions answered correctly."
+        },
+        "wrongCount": {
+          "type": "integer",
+          "description": "Number of questions answered incorrectly or blank."
+        },
+        "totalQuestions": {
+          "type": "integer",
+          "description": "Total number of questions in the exam."
+        },
+        "answers": {
+          "type": "array",
+          "description": "Per-question detected and reviewed answers."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "examId",
+        "ownerId",
+        "studentName",
+        "score",
+        "totalScore",
+        "correctCount",
+        "wrongCount",
+        "totalQuestions",
+        "answers",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/exams/{examId}": {
+      "schema": { "$ref": "#/entities/Exam" },
+      "description": "Teacher-owned exam configurations and official answer keys."
+    },
+    "/exams/{examId}/results/{resultId}": {
+      "schema": { "$ref": "#/entities/ExamResult" },
+      "description": "Graded student answer sheets belonging to a parent exam."
+    }
+  }
+}

@@ -1,0 +1,2268 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Correção & Prova Flash — Leitura Óptica com IA</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <!-- Ícones Lucide -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- Gerador e Leitor de QR Code -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f8fafc;
+            color: #0f172a;
+        }
+
+        /* Estilo das bolinhas do Cartão-Resposta */
+        .bubble {
+            width: 24px;
+            height: 24px;
+            border: 2px solid #0f172a;
+            border-radius: 50%;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 11px;
+            font-weight: 700;
+            color: #334155;
+            user-select: none;
+        }
+
+        /* Estilo do QR Code Centralizado no Cartão-Resposta */
+        #sheet-qrcode img, #sheet-qrcode canvas {
+            width: 96px !important;
+            height: 96px !important;
+            display: block;
+        }
+
+        /* Regras exclusivas para Impressão em A5 */
+        @media print {
+            body * {
+                visibility: hidden;
+            }
+            #printable-sheet, #printable-sheet * {
+                visibility: visible;
+            }
+            #printable-sheet {
+                position: fixed;
+                left: 0;
+                top: 0;
+                width: 148mm;
+                min-height: 210mm;
+                margin: 0 !important;
+                padding: 8mm !important;
+                box-shadow: none !important;
+                border: none !important;
+                background: #ffffff !important;
+                z-index: 9999;
+            }
+            @page {
+                size: A5 portrait;
+                margin: 0;
+            }
+        }
+
+        /* Animação do scanner na câmera */
+        @keyframes scanLine {
+            0% { top: 8%; opacity: 0.4; }
+            50% { top: 88%; opacity: 1; }
+            100% { top: 8%; opacity: 0.4; }
+        }
+        .scanner-laser {
+            animation: scanLine 2.8s ease-in-out infinite;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+    <!-- Toast / Notificação Flutuante -->
+    <div id="toast-container" class="fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
+
+    <!-- Cabeçalho Principal -->
+    <header class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm">
+        <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+                <div class="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-md shadow-indigo-200">
+                    <i data-lucide="scan-line" class="w-6 h-6"></i>
+                </div>
+                <div>
+                    <h1 class="text-lg sm:text-xl font-extrabold tracking-tight text-slate-900 leading-tight">
+                        Correção & Prova <span class="text-indigo-600">Flash</span>
+                    </h1>
+                    <div class="flex items-center gap-2">
+                        <span id="cloud-status-badge" class="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-600">
+                            <span class="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span> Conectando nuvem...
+                        </span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Barra de Provas Salvas & Sincronização -->
+            <div class="flex items-center gap-2 flex-wrap">
+                <button type="button" onclick="printAnswerSheet()" class="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white px-3.5 py-2 rounded-xl text-xs font-bold shadow-sm transition" title="Imprimir Cartão-Resposta em A5">
+                    <i data-lucide="printer" class="w-4 h-4"></i>
+                    <span>Imprimir A5</span>
+                </button>
+                <button id="btn-open-exams-modal" class="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 px-3 py-2 rounded-xl text-xs font-bold transition">
+                    <i data-lucide="folder-open" class="w-4 h-4 text-indigo-600"></i>
+                    <span>Minhas Provas (<span id="exams-count">0</span>)</span>
+                </button>
+                <button id="btn-share-code" class="flex items-center gap-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-3 py-2 rounded-xl text-xs font-bold transition" title="Código da prova para abrir no celular">
+                    <i data-lucide="smartphone" class="w-4 h-4"></i>
+                    <span class="hidden sm:inline">Usar no Celular:</span>
+                    <span id="header-exam-code" class="font-mono font-extrabold">---</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- Navegação das 4 Abas -->
+        <nav class="max-w-6xl mx-auto px-2 sm:px-4 flex overflow-x-auto no-scrollbar border-t border-slate-100">
+            <button data-tab="tab-criar" class="tab-btn active flex-1 min-w-[130px] py-3 px-3 text-xs sm:text-sm font-semibold border-b-2 border-indigo-600 text-indigo-600 flex items-center justify-center gap-1.5 transition">
+                <i data-lucide="file-plus-2" class="w-4 h-4"></i>
+                <span>1. Gabarito & Cartão</span>
+            </button>
+            <button data-tab="tab-corrigir" class="tab-btn flex-1 min-w-[130px] py-3 px-3 text-xs sm:text-sm font-semibold border-b-2 border-transparent text-slate-500 hover:text-slate-800 flex items-center justify-center gap-1.5 transition">
+                <i data-lucide="camera" class="w-4 h-4"></i>
+                <span>2. Corrigir com IA</span>
+            </button>
+            <button data-tab="tab-resultados" class="tab-btn flex-1 min-w-[130px] py-3 px-3 text-xs sm:text-sm font-semibold border-b-2 border-transparent text-slate-500 hover:text-slate-800 flex items-center justify-center gap-1.5 transition">
+                <i data-lucide="bar-chart-3" class="w-4 h-4"></i>
+                <span>3. Resultados</span>
+            </button>
+            <button data-tab="tab-ajuda" class="tab-btn flex-1 min-w-[130px] py-3 px-3 text-xs sm:text-sm font-semibold border-b-2 border-transparent text-slate-500 hover:text-slate-800 flex items-center justify-center gap-1.5 transition">
+                <i data-lucide="help-circle" class="w-4 h-4"></i>
+                <span>4. Como Usar</span>
+            </button>
+        </nav>
+    </header>
+
+    <!-- Conteúdo Principal -->
+    <main class="flex-1 max-w-6xl w-full mx-auto px-4 py-6">
+
+        <!-- ========================================================= -->
+        <!-- ABA 1: CRIAR GABARITO E CARTÃO-RESPOSTA                   -->
+        <!-- ========================================================= -->
+        <section id="tab-criar" class="tab-panel space-y-6">
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+
+                <!-- Coluna Esquerda: Configuração e Gabarito Oficial -->
+                <div class="lg:col-span-7 space-y-5">
+                    <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 space-y-4">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <h2 class="text-base font-bold text-slate-900 flex items-center gap-2">
+                                <i data-lucide="settings-2" class="w-5 h-5 text-indigo-600"></i>
+                                Configuração da Avaliação
+                            </h2>
+                            <div class="flex items-center gap-2">
+                                <button id="btn-save-exam-top" class="text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 px-3.5 py-2 rounded-xl flex items-center gap-1.5 shadow-sm transition">
+                                    <i data-lucide="save" class="w-3.5 h-3.5"></i> Salvar Prova
+                                </button>
+                                <button id="btn-new-exam" class="text-xs font-bold text-indigo-600 hover:bg-indigo-50 px-3 py-2 rounded-xl border border-indigo-200 flex items-center gap-1 transition">
+                                    <i data-lucide="plus" class="w-3.5 h-3.5"></i> Nova Prova
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                            <div class="sm:col-span-2">
+                                <label class="block text-xs font-semibold text-slate-600 mb-1">Título da Prova</label>
+                                <input id="exam-title" type="text" placeholder="Ex: Avaliação Bimestral de Matemática" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-slate-600 mb-1">Disciplina</label>
+                                <input id="exam-subject" type="text" placeholder="Ex: Matemática" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-indigo-500 outline-none">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-slate-600 mb-1">Turma</label>
+                                <input id="exam-class" type="text" placeholder="Ex: 9º Ano B" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-indigo-500 outline-none">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-slate-600 mb-1">Nota Máxima (Valor Total)</label>
+                                <input id="exam-total-score" type="number" step="0.5" min="1" max="100" value="10" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-indigo-500 outline-none">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-slate-600 mb-1">Quantidade de Questões (5 a 30)</label>
+                                <div class="flex items-center gap-2">
+                                    <input id="exam-q-count" type="number" min="5" max="30" value="10" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold focus:ring-2 focus:ring-indigo-500 outline-none">
+                                    <button id="btn-apply-qcount" class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold transition whitespace-nowrap">
+                                        Atualizar
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Lista de Gabarito Oficial (Objetiva ou Aberta) -->
+                    <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 space-y-4">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                                <h2 class="text-base font-bold text-slate-900 flex items-center gap-2">
+                                    <i data-lucide="check-circle-2" class="w-5 h-5 text-emerald-600"></i>
+                                    Gabarito Oficial (Objetivas e Abertas)
+                                </h2>
+                                <p class="text-xs text-slate-500 mt-0.5">Escolha se cada questão é Objetiva (A–E) ou Aberta (32 letras maiúsculas).</p>
+                            </div>
+                            <button id="btn-fill-random-key" class="text-xs font-semibold text-slate-600 hover:text-indigo-600 bg-slate-100 hover:bg-indigo-50 px-3 py-1.5 rounded-lg transition">
+                                Preencher Teste
+                            </button>
+                        </div>
+
+                        <div id="questions-editor-list" class="space-y-2.5 max-h-[540px] overflow-y-auto pr-1">
+                            <!-- Gerado via JS -->
+                        </div>
+
+                        <!-- Botão Salvar Prova -->
+                        <div class="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                            <span id="save-exam-hint" class="text-xs text-slate-500 flex items-center gap-1.5">
+                                <i data-lucide="cloud-check" class="w-4 h-4 text-emerald-600"></i>
+                                Sincronizado automaticamente com seu celular
+                            </span>
+                            <button id="btn-save-exam" class="w-full sm:w-auto px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-extrabold flex items-center justify-center gap-2 shadow-md shadow-emerald-200 transition">
+                                <i data-lucide="save" class="w-4 h-4"></i> Salvar Prova
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Coluna Direita: Pré-visualização do Cartão-Resposta Imprimível -->
+                <div class="lg:col-span-5 space-y-3">
+                    <div class="flex items-center justify-between bg-white px-4 py-3 rounded-2xl border border-slate-200 shadow-sm">
+                        <div>
+                            <h3 class="text-sm font-bold text-slate-900">Prévia do Cartão-Resposta (A5)</h3>
+                            <p class="text-xs text-slate-500">Formato compacto A5 com QR Code central e grade OCR</p>
+                        </div>
+                        <span class="text-[11px] font-bold text-indigo-600 bg-indigo-50 px-2.5 py-1 rounded-lg border border-indigo-100">
+                            148 × 210 mm
+                        </span>
+                    </div>
+
+                    <!-- Folha A5 Imprimível -->
+                    <div class="bg-slate-200/70 p-3 rounded-2xl overflow-x-auto flex justify-center">
+                        <div id="printable-sheet" class="bg-white w-full max-w-[460px] p-5 rounded-xl shadow-md border border-slate-300 relative text-slate-900">
+                            <!-- Cabeçalho Oficial conforme modelo -->
+                            <div class="border-b-2 border-slate-900 pb-2.5 mb-3">
+                                <p class="text-[9px] font-bold tracking-widest uppercase text-slate-500">Folha de Respostas Oficial</p>
+                                <h2 id="sheet-title" class="text-base font-extrabold uppercase tracking-tight text-slate-900 mt-0.5 leading-snug">AVALIAÇÃO DIAGNÓSTICA</h2>
+                                <div class="flex flex-wrap items-center gap-2 text-[10px] font-semibold text-slate-700 mt-1">
+                                    <span id="sheet-subject">Disciplina: Geral</span>
+                                    <span>•</span>
+                                    <span id="sheet-class">Turma: ______</span>
+                                </div>
+                                <div class="grid grid-cols-12 gap-2 items-end mt-2">
+                                    <div class="col-span-4">
+                                        <p class="text-[9px] font-mono font-extrabold text-indigo-700">CÓD: <span id="sheet-qr-code-text">PRV-00000</span></p>
+                                    </div>
+                                    <div class="col-span-4">
+                                        <span class="font-bold text-[9px] text-slate-800 uppercase block mb-0.5">Nº / Matrícula:</span>
+                                        <div class="grid grid-cols-4 border-l border-t border-slate-800 w-24">
+                                            <div class="h-5 border-r border-b border-slate-800"></div>
+                                            <div class="h-5 border-r border-b border-slate-800"></div>
+                                            <div class="h-5 border-r border-b border-slate-800"></div>
+                                            <div class="h-5 border-r border-b border-slate-800"></div>
+                                        </div>
+                                    </div>
+                                    <div class="col-span-4 flex items-center gap-1 pb-0.5">
+                                        <span class="font-bold text-[9px] text-slate-800 uppercase">Data:</span>
+                                        <div class="flex-1 border-b border-slate-800 h-4 text-center text-[9px] text-slate-400">___/___/20___</div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Nome do Aluno (16 caixas) -->
+                            <div class="mb-2.5 px-0.5">
+                                <div class="flex items-center justify-between mb-1">
+                                    <span class="font-bold text-[9.5px] text-slate-800 uppercase">Nome do Aluno <span class="font-normal text-slate-500">(Letra maiúscula de fôrma, 1 por caixa)</span>:</span>
+                                </div>
+                                <div id="sheet-name-boxes" class="grid border-l border-t border-slate-800" style="grid-template-columns: repeat(16, minmax(0, 1fr));">
+                                    <!-- 16 caixas geradas via JS -->
+                                </div>
+                            </div>
+
+                            <!-- Instruções de Marcação -->
+                            <div class="bg-slate-100 border border-slate-300 rounded-lg px-2.5 py-1.5 mb-3 flex items-center justify-between text-[9px] text-slate-700">
+                                <span><strong>INSTRUÇÕES:</strong> Preencha o círculo por completo ou escreva em MAIÚSCULA nas caixas.</span>
+                                <span class="inline-flex items-center gap-1 font-bold shrink-0 ml-2">
+                                    Certo: <span class="w-3.5 h-3.5 rounded-full bg-slate-900 inline-block"></span>
+                                </span>
+                            </div>
+
+                            <!-- Bloco Central: Coluna Esquerda + QR CODE GRANDE NO CENTRO + Coluna Direita -->
+                            <div id="sheet-middle-section" class="mb-3">
+                                <p id="sheet-obj-label" class="text-[9.5px] font-bold uppercase text-slate-600 mb-1.5">Questões Objetivas:</p>
+                                <div class="flex items-center justify-between gap-2">
+                                    <!-- Coluna Esquerda de Bolinhas -->
+                                    <div id="sheet-bubbles-left" class="flex-1 space-y-1.5"></div>
+
+                                    <!-- QR Code Central Grande em Destaque -->
+                                    <div class="flex flex-col items-center justify-center shrink-0 bg-white p-2 border-[2.5px] border-slate-900 mx-1">
+                                        <div id="sheet-qrcode" class="w-[96px] h-[96px] flex items-center justify-center"></div>
+                                        <span class="text-[10px] font-black uppercase tracking-wider text-slate-900 mt-1">QR PROVA</span>
+                                    </div>
+
+                                    <!-- Coluna Direita de Bolinhas -->
+                                    <div id="sheet-bubbles-right" class="flex-1 space-y-1.5"></div>
+                                </div>
+                            </div>
+
+                            <!-- Grade de 32 Quadrículos das Questões Abertas -->
+                            <div id="sheet-open-questions-wrapper" class="hidden pt-2.5 border-t border-slate-300 mb-2">
+                                <p class="text-[9.5px] font-bold uppercase text-slate-700 mb-2">Questões Abertas (Letra maiúscula de fôrma, 1 por caixa • Máx. 32 letras):</p>
+                                <div id="sheet-open-grid" class="space-y-2.5">
+                                    <!-- Grade de 32 quadrículos gerada via JS -->
+                                </div>
+                            </div>
+
+                            <div class="text-center text-[8.5px] text-slate-400 font-medium pt-1">
+                                Correção & Prova Flash • Mantenha o QR Code central e toda a folha visíveis na câmera
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ========================================================= -->
+        <!-- ABA 2: CORRIGIR PELA CÂMERA COM IA GEMINI                 -->
+        <!-- ========================================================= -->
+        <section id="tab-corrigir" class="tab-panel hidden space-y-6">
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+
+                <!-- Coluna Esquerda: Câmera / Upload de Foto -->
+                <div class="lg:col-span-6 bg-white rounded-2xl p-5 shadow-sm border border-slate-200 space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <h2 class="text-base font-bold text-slate-900 flex items-center gap-2">
+                                <i data-lucide="qr-code" class="w-5 h-5 text-indigo-600"></i>
+                                Leitura Automática por QR Code & IA
+                            </h2>
+                            <p class="text-xs text-slate-500">Aponte para o cartão: o QR Code identifica a prova e a IA corrige na hora.</p>
+                        </div>
+                        <span id="scan-exam-badge" class="text-xs font-semibold bg-indigo-50 text-indigo-700 px-3 py-1 rounded-full border border-indigo-200">
+                            Prova: Avaliação Diagnóstica
+                        </span>
+                    </div>
+
+                    <!-- Barra de Status do QR Code ao Vivo -->
+                    <div id="qr-status-bar" class="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2">
+                            <span id="qr-indicator-dot" class="w-2.5 h-2.5 rounded-full bg-slate-400"></span>
+                            <span id="qr-status-text" class="text-xs font-semibold text-slate-600">Aguardando câmera para ler QR Code da prova...</span>
+                        </div>
+                        <span id="qr-detected-code" class="text-[11px] font-mono font-bold text-indigo-700 bg-indigo-100 px-2 py-0.5 rounded hidden">PRV-00000</span>
+                    </div>
+
+                    <!-- Toggle Leitura Automática -->
+                    <div class="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2">
+                        <label for="toggle-auto-capture" class="text-xs font-semibold text-slate-700 flex items-center gap-2 cursor-pointer">
+                            <input id="toggle-auto-capture" type="checkbox" checked class="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500">
+                            <span>Leitura automática ao detectar QR Code da prova</span>
+                        </label>
+                        <span class="text-[11px] font-bold text-indigo-600">Auto-seleciona gabarito</span>
+                    </div>
+
+                    <!-- Área Visual da Câmera / Prévia -->
+                    <div class="relative w-full aspect-[3/4] max-h-[460px] bg-slate-900 rounded-2xl overflow-hidden flex items-center justify-center border-2 border-slate-800 shadow-inner">
+                        <!-- Vídeo ao Vivo -->
+                        <video id="camera-video" autoplay muted playsinline webkit-playsinline class="w-full h-full object-cover hidden"></video>
+
+                        <!-- Canvas Oculto para Captura e Detecção de QR Code -->
+                        <canvas id="capture-canvas" class="hidden"></canvas>
+                        <canvas id="detect-canvas" class="hidden"></canvas>
+
+                        <!-- Imagem Capturada / Enviada -->
+                        <img id="captured-preview" alt="Prévia do cartão-resposta" class="w-full h-full object-contain hidden bg-slate-950">
+
+                        <!-- Placeholder Inicial -->
+                        <div id="camera-placeholder" class="text-center p-6 space-y-3">
+                            <div class="w-16 h-16 rounded-2xl bg-slate-800 text-indigo-400 flex items-center justify-center mx-auto">
+                                <i data-lucide="qr-code" class="w-8 h-8"></i>
+                            </div>
+                            <p class="text-sm font-medium text-slate-300">Abra a câmera e aponte para o cartão-resposta com QR Code</p>
+                            <p class="text-xs text-slate-500">O sistema reconhece o QR Code, carrega o gabarito e corrige sozinho</p>
+                        </div>
+
+                        <!-- Guia de Enquadramento sobre a Câmera -->
+                        <div id="framing-guide" class="hidden absolute inset-0 pointer-events-none p-4 flex flex-col justify-between">
+                            <div class="flex justify-between items-start">
+                                <div class="w-8 h-8 border-t-4 border-l-4 border-emerald-400 rounded-tl-lg"></div>
+                                <div id="qr-target-box" class="px-2.5 py-1 rounded-lg border-2 border-dashed border-amber-400 bg-black/50 text-amber-300 text-[10px] font-bold flex items-center gap-1 transition-colors">
+                                    <i data-lucide="qr-code" class="w-3.5 h-3.5"></i>
+                                    <span>Enquadre o QR Code aqui</span>
+                                </div>
+                                <div class="w-8 h-8 border-t-4 border-r-4 border-emerald-400 rounded-tr-lg"></div>
+                            </div>
+                            <div class="scanner-laser absolute left-5 right-5 h-0.5 bg-emerald-400 shadow-[0_0_12px_#34d399]"></div>
+                            <div class="text-center">
+                                <span id="framing-guide-text" class="bg-black/75 text-white text-[11px] font-semibold px-3.5 py-1.5 rounded-full backdrop-blur-sm">
+                                    Mantenha o QR Code e toda a folha visíveis
+                                </span>
+                            </div>
+                            <div class="flex justify-between">
+                                <div class="w-8 h-8 border-b-4 border-l-4 border-emerald-400 rounded-bl-lg"></div>
+                                <div class="w-8 h-8 border-b-4 border-r-4 border-emerald-400 rounded-br-lg"></div>
+                            </div>
+                        </div>
+
+                        <!-- Overlay de Processamento da IA -->
+                        <div id="ai-scanning-overlay" class="hidden absolute inset-0 bg-slate-950/85 backdrop-blur-sm flex flex-col items-center justify-center text-white p-6 text-center z-20">
+                            <div class="w-14 h-14 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin mb-4"></div>
+                            <p class="text-base font-bold">IA Gemini corrigindo cartão...</p>
+                            <p class="text-xs text-slate-300 mt-1">Lendo nome, bolinhas objetivas e grade de 32 letras das abertas</p>
+                        </div>
+                    </div>
+
+                    <!-- Controles da Câmera e Upload -->
+                    <div class="grid grid-cols-2 sm:flex flex-wrap gap-2.5">
+                        <button id="btn-start-camera" class="flex-1 py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 shadow-sm transition">
+                            <i data-lucide="video" class="w-4 h-4"></i> Abrir Câmera
+                        </button>
+
+                        <button id="btn-toggle-torch" class="hidden py-3 px-3.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 shadow-sm transition" title="Ligar/Desligar Lanterna">
+                            <i data-lucide="flashlight" class="w-4 h-4"></i>
+                            <span id="torch-btn-label">Lanterna</span>
+                        </button>
+
+                        <button id="btn-capture-photo" class="hidden flex-1 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-md transition">
+                            <i data-lucide="aperture" class="w-4 h-4"></i> Capturar Agora
+                        </button>
+
+                        <button id="btn-retake-photo" class="hidden flex-1 py-3 px-4 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition">
+                            <i data-lucide="refresh-cw" class="w-4 h-4"></i> Ler Próximo Cartão
+                        </button>
+
+                        <label class="flex-1 py-3 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer border border-slate-300 transition">
+                            <i data-lucide="upload" class="w-4 h-4"></i> Enviar Foto
+                            <input id="file-upload-input" type="file" accept="image/*" class="hidden">
+                        </label>
+                    </div>
+                </div>
+
+                <!-- Coluna Direita: Resultado Imediato & Revisão Manual -->
+                <div class="lg:col-span-6 bg-white rounded-2xl p-5 shadow-sm border border-slate-200 space-y-5">
+                    <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+                        <h2 class="text-base font-bold text-slate-900 flex items-center gap-2">
+                            <i data-lucide="award" class="w-5 h-5 text-emerald-600"></i>
+                            Resultado da Leitura & Ajuste Manual
+                        </h2>
+                        <span id="scan-status-pill" class="text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-600">
+                            Aguardando leitura
+                        </span>
+                    </div>
+
+                    <!-- Identificação do Aluno -->
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">Nome / Identificação do Aluno (Letras Maiúsculas)</label>
+                        <input id="scanned-student-name" type="text" oninput="this.value = this.value.toUpperCase()" placeholder="EX: MARIA CLARA SILVA" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold uppercase tracking-wide focus:ring-2 focus:ring-indigo-500 outline-none">
+                    </div>
+
+                    <!-- Cards de Resumo da Nota -->
+                    <div class="grid grid-cols-3 gap-3">
+                        <div class="bg-indigo-50 border border-indigo-100 rounded-2xl p-3 text-center">
+                            <p class="text-[11px] font-semibold text-indigo-600 uppercase">Nota Final</p>
+                            <p id="res-score" class="text-2xl font-extrabold text-indigo-900 mt-0.5">--</p>
+                        </div>
+                        <div class="bg-emerald-50 border border-emerald-100 rounded-2xl p-3 text-center">
+                            <p class="text-[11px] font-semibold text-emerald-600 uppercase">Acertos</p>
+                            <p id="res-correct" class="text-2xl font-extrabold text-emerald-800 mt-0.5">--</p>
+                        </div>
+                        <div class="bg-rose-50 border border-rose-100 rounded-2xl p-3 text-center">
+                            <p class="text-[11px] font-semibold text-rose-600 uppercase">Erros</p>
+                            <p id="res-wrong" class="text-2xl font-extrabold text-rose-800 mt-0.5">--</p>
+                        </div>
+                    </div>
+
+                    <!-- Grade de Conferência e Ajuste Manual -->
+                    <div>
+                        <div class="flex items-center justify-between mb-2">
+                            <p class="text-xs font-bold text-slate-700">Conferência por Questão (Toque para ajustar se necessário):</p>
+                        </div>
+                        <div id="scanned-answers-grid" class="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+                            <div class="text-center py-8 text-xs text-slate-400 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                                Faça a leitura ou envie a foto de um cartão-resposta para visualizar as marcações detectadas.
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Botão Salvar Resultado -->
+                    <div class="pt-2 border-t border-slate-100 flex gap-3">
+                        <button id="btn-save-result" disabled class="w-full py-3.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm transition">
+                            <i data-lucide="save" class="w-4 h-4"></i> Salvar Nota na Nuvem
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ========================================================= -->
+        <!-- ABA 3: RESULTADOS E ESTATÍSTICAS                          -->
+        <!-- ========================================================= -->
+        <section id="tab-resultados" class="tab-panel hidden space-y-6">
+            <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <h2 class="text-base font-bold text-slate-900">Desempenho da Turma (Sincronizado)</h2>
+                    <p id="stats-exam-subtitle" class="text-xs text-slate-500">Avaliação atual</p>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    <button id="btn-export-csv" class="px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-semibold flex items-center gap-1.5 transition">
+                        <i data-lucide="file-spreadsheet" class="w-4 h-4"></i> Exportar CSV
+                    </button>
+                    <button id="btn-export-json" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition">
+                        <i data-lucide="download" class="w-4 h-4"></i> Backup JSON
+                    </button>
+                    <label class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition">
+                        <i data-lucide="upload" class="w-4 h-4"></i> Importar JSON
+                        <input id="import-json-input" type="file" accept=".json" class="hidden">
+                    </label>
+                    <button id="btn-clear-results" class="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold flex items-center gap-1.5 transition">
+                        <i data-lucide="trash-2" class="w-4 h-4"></i> Limpar Turma
+                    </button>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+                    <p class="text-xs font-semibold text-slate-500">Provas Corrigidas</p>
+                    <p id="stat-total-students" class="text-2xl font-extrabold text-slate-900 mt-1">0</p>
+                </div>
+                <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+                    <p class="text-xs font-semibold text-slate-500">Média da Turma</p>
+                    <p id="stat-avg-score" class="text-2xl font-extrabold text-indigo-600 mt-1">0.0</p>
+                </div>
+                <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+                    <p class="text-xs font-semibold text-slate-500">Maior Nota</p>
+                    <p id="stat-max-score" class="text-2xl font-extrabold text-emerald-600 mt-1">0.0</p>
+                </div>
+                <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+                    <p class="text-xs font-semibold text-slate-500">Menor Nota</p>
+                    <p id="stat-min-score" class="text-2xl font-extrabold text-rose-600 mt-1">0.0</p>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <div class="lg:col-span-5 bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-4">
+                    <h3 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+                        <i data-lucide="trending-up" class="w-4 h-4 text-indigo-600"></i>
+                        Taxa de Acerto por Questão
+                    </h3>
+                    <div id="question-accuracy-list" class="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+                        <p class="text-xs text-slate-400 text-center py-6">Nenhum resultado salvo ainda.</p>
+                    </div>
+                </div>
+
+                <div class="lg:col-span-7 bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-4">
+                    <h3 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+                        <i data-lucide="users" class="w-4 h-4 text-indigo-600"></i>
+                        Notas dos Alunos
+                    </h3>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left border-collapse">
+                            <thead>
+                                <tr class="border-b border-slate-200 text-[11px] font-bold uppercase text-slate-500">
+                                    <th class="py-2.5 px-2">Aluno</th>
+                                    <th class="py-2.5 px-2 text-center">Acertos</th>
+                                    <th class="py-2.5 px-2 text-center">Nota</th>
+                                    <th class="py-2.5 px-2 text-right">Ações</th>
+                                </tr>
+                            </thead>
+                            <tbody id="students-results-tbody" class="divide-y divide-slate-100 text-xs sm:text-sm">
+                                <tr>
+                                    <td colspan="4" class="py-8 text-center text-xs text-slate-400">
+                                        Corrija o primeiro cartão na aba "Corrigir com IA" para ver a lista aqui.
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ========================================================= -->
+        <!-- ABA 4: COMO USAR / DICAS DE LEITURA                       -->
+        <!-- ========================================================= -->
+        <section id="tab-ajuda" class="tab-panel hidden space-y-6">
+            <div class="bg-white rounded-2xl p-6 shadow-sm border border-slate-200 space-y-6">
+                <div>
+                    <h2 class="text-lg font-extrabold text-slate-900">Como obter 100% de precisão na leitura óptica</h2>
+                    <p class="text-sm text-slate-500 mt-1">Siga estas recomendações simples ao imprimir o cartão-resposta e escanear pelo celular.</p>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div class="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-100 space-y-2">
+                        <div class="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center">
+                            <i data-lucide="qr-code" class="w-5 h-5"></i>
+                        </div>
+                        <h3 class="text-sm font-bold text-slate-900">1. QR Code Identifica a Prova Sozinho</h3>
+                        <p class="text-xs text-slate-600 leading-relaxed">
+                            Cada folha impressa possui um <strong>QR Code</strong> no cabeçalho. Ao apontar a câmera do celular, o app seleciona automaticamente o gabarito daquela prova na nuvem.
+                        </p>
+                    </div>
+
+                    <div class="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-100 space-y-2">
+                        <div class="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center">
+                            <i data-lucide="type" class="w-5 h-5"></i>
+                        </div>
+                        <h3 class="text-sm font-bold text-slate-900">2. Nome e Questões Abertas em 32 Caixas</h3>
+                        <p class="text-xs text-slate-600 leading-relaxed">
+                            Oriente o aluno a escrever o nome e as respostas das questões abertas usando <strong>LETRA MAIÚSCULA DE FÔRMA</strong> (1 letra por quadrículo, até 32 caracteres).
+                        </p>
+                    </div>
+
+                    <div class="p-4 rounded-2xl bg-amber-50/70 border border-amber-100 space-y-2">
+                        <div class="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center">
+                            <i data-lucide="sun" class="w-5 h-5"></i>
+                        </div>
+                        <h3 class="text-sm font-bold text-slate-900">3. Boa Iluminação e Sem Sombras</h3>
+                        <p class="text-xs text-slate-600 leading-relaxed">
+                            Apoie a folha sobre uma mesa plana bem iluminada. Evite fazer sombra com a mão ou o celular sobre o QR Code ou as bolinhas.
+                        </p>
+                    </div>
+
+                    <div class="p-4 rounded-2xl bg-slate-100 border border-slate-200 space-y-2">
+                        <div class="w-9 h-9 rounded-xl bg-slate-800 text-white flex items-center justify-center">
+                            <i data-lucide="pen-tool" class="w-5 h-5"></i>
+                        </div>
+                        <h3 class="text-sm font-bold text-slate-900">4. Caneta Preta ou Azul Escura</h3>
+                        <p class="text-xs text-slate-600 leading-relaxed">
+                            Nas questões objetivas, oriente o aluno a pintar o círculo por completo com caneta esferográfica preta ou azul escura (evite apenas um "X" fino).
+                        </p>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- Modal: Gerenciador de Provas na Nuvem -->
+    <div id="modal-exams" class="hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl max-w-lg w-full p-5 shadow-xl border border-slate-200 space-y-4">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+                <h3 class="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <i data-lucide="cloud" class="w-5 h-5 text-indigo-600"></i>
+                    Minhas Provas Salvas na Nuvem
+                </h3>
+                <button onclick="closeModal('modal-exams')" class="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+
+            <!-- Importar Prova por Código (Para abrir no Celular) -->
+            <div class="bg-indigo-50/70 border border-indigo-100 p-3.5 rounded-xl space-y-2">
+                <label class="block text-xs font-bold text-indigo-900">Abrir prova criada em outro dispositivo (Código):</label>
+                <div class="flex gap-2">
+                    <input id="input-import-code" type="text" placeholder="Ex: PRV-8A4K2" class="flex-1 px-3 py-2 rounded-xl border border-indigo-200 bg-white text-xs font-mono uppercase focus:ring-2 focus:ring-indigo-500 outline-none">
+                    <button id="btn-fetch-by-code" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition">
+                        Carregar
+                    </button>
+                </div>
+            </div>
+
+            <!-- Lista de Provas Sincronizadas -->
+            <div id="modal-exams-list" class="space-y-2 max-h-72 overflow-y-auto pr-1">
+                <!-- Preenchido via JS -->
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal de Confirmação Customizado -->
+    <div id="confirm-modal" class="hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl max-w-sm w-full p-5 shadow-xl border border-slate-200 space-y-4">
+            <h3 id="confirm-modal-title" class="text-base font-bold text-slate-900">Confirmar ação</h3>
+            <p id="confirm-modal-msg" class="text-xs text-slate-600 leading-relaxed"></p>
+            <div class="flex justify-end gap-2 pt-2">
+                <button id="confirm-modal-cancel" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold">Cancelar</button>
+                <button id="confirm-modal-ok" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold">Confirmar</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Script Principal com Firebase Firestore + Gemini Vision -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, setDoc, deleteDoc, collection, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // =========================================================================
+        // 1. INICIALIZAÇÃO DO FIREBASE (NUVEM MULTI-DISPOSITIVO)
+        // =========================================================================
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'correcao-prova-flash-default';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+
+        let db = null;
+        let auth = null;
+        let currentUser = null;
+        let unsubUserExams = null;
+        let unsubSharedExams = null;
+        let unsubResults = null;
+        let userExamsMap = new Map();
+        let sharedExamsMap = new Map();
+        let hasLoadedInitialExams = false;
+
+        if (firebaseConfig) {
+            const app = initializeApp(firebaseConfig);
+            db = getFirestore(app);
+            auth = getAuth(app);
+        }
+
+        // =========================================================================
+        // 2. ESTADO GLOBAL DA APLICAÇÃO
+        // =========================================================================
+        const OPTIONS = ['A', 'B', 'C', 'D', 'E'];
+
+        let state = {
+            exams: [],
+            activeExamId: null,
+            results: []
+        };
+
+        let currentScan = {
+            studentName: '',
+            answers: [], // [{ num, type, selected, writtenText, openScore, feedback, expectedAnswer }]
+            score: 0,
+            correctCount: 0,
+            wrongCount: 0
+        };
+
+        let cameraStream = null;
+        let isTorchOn = false;
+        let qrLoopTimer = null;
+        let lastDetectedQrCode = null;
+        let qrStableFrames = 0;
+        let isProcessingCapture = false;
+        let saveExamDebounceTimer = null;
+
+        function generateExamCode() {
+            const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+            let code = 'PRV-';
+            for (let i = 0; i < 5; i++) {
+                code += chars.charAt(Math.floor(Math.random() * chars.length));
+            }
+            return code;
+        }
+
+        function createDefaultExam(code = generateExamCode()) {
+            const defaultAnswers = ['A', 'B', 'C', 'D', 'E', 'A', 'C', 'B', 'D', 'E'];
+            const questions = Array.from({ length: 10 }, (_, i) => ({
+                num: i + 1,
+                type: 'objective',
+                answer: defaultAnswers[i % 5],
+                expectedAnswer: ''
+            }));
+            return {
+                id: code,
+                title: 'Avaliação Diagnóstica',
+                subject: 'Conhecimentos Gerais',
+                studentClass: 'Turma A',
+                totalScore: 10,
+                updatedAt: Date.now(),
+                questions
+            };
+        }
+
+        function getActiveExam() {
+            return state.exams.find(e => e.id === state.activeExamId) || state.exams[0] || null;
+        }
+
+        // =========================================================================
+        // 3. SINCRONIZAÇÃO EM TEMPO REAL COM FIRESTORE (UNIFICADA)
+        // =========================================================================
+        function updateCloudBadge(status, text) {
+            const badge = document.getElementById('cloud-status-badge');
+            if (!badge) return;
+            if (status === 'online') {
+                badge.className = 'inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600';
+                badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-500"></span> ${text}`;
+            } else if (status === 'saving') {
+                badge.className = 'inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600';
+                badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-indigo-500 animate-ping"></span> ${text}`;
+            } else {
+                badge.className = 'inline-flex items-center gap-1 text-[11px] font-semibold text-amber-600';
+                badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-500"></span> ${text}`;
+            }
+        }
+
+        function rebuildMergedExams() {
+            const merged = new Map();
+            sharedExamsMap.forEach((val, key) => merged.set(key, val));
+            userExamsMap.forEach((val, key) => {
+                const existing = merged.get(key);
+                if (!existing || (val.updatedAt || 0) >= (existing.updatedAt || 0)) {
+                    merged.set(key, val);
+                }
+            });
+
+            const list = Array.from(merged.values()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+            state.exams = list;
+
+            if (list.length > 0) {
+                if (!state.activeExamId || !list.some(e => e.id === state.activeExamId)) {
+                    state.activeExamId = list[0].id;
+                }
+                renderAll();
+            } else if (hasLoadedInitialExams) {
+                const initialExam = createDefaultExam();
+                state.exams = [initialExam];
+                state.activeExamId = initialExam.id;
+                saveExamToCloud(initialExam, true);
+                renderAll();
+            }
+        }
+
+        async function initCloudSync() {
+            if (!auth || !db) {
+                const fallbackExam = createDefaultExam();
+                state.exams = [fallbackExam];
+                state.activeExamId = fallbackExam.id;
+                renderAll();
+                return;
+            }
+
+            try {
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (err) {
+                console.warn('Fallback de autenticação anônima:', err);
+                await signInAnonymously(auth);
+            }
+
+            onAuthStateChanged(auth, (user) => {
+                currentUser = user;
+                if (!user) return;
+                updateCloudBadge('online', 'Nuvem sincronizada');
+                subscribeToCloudData();
+            });
+        }
+
+        function subscribeToCloudData() {
+            if (!currentUser || !db) return;
+
+            if (unsubUserExams) unsubUserExams();
+            if (unsubSharedExams) unsubSharedExams();
+            if (unsubResults) unsubResults();
+
+            let userLoaded = false;
+            let sharedLoaded = false;
+
+            const userExamsCol = collection(db, 'artifacts', appId, 'users', currentUser.uid, 'exams');
+            unsubUserExams = onSnapshot(userExamsCol, (snapshot) => {
+                userExamsMap.clear();
+                snapshot.forEach(docSnap => {
+                    userExamsMap.set(docSnap.id, docSnap.data());
+                });
+                userLoaded = true;
+                if (userLoaded && sharedLoaded) hasLoadedInitialExams = true;
+                rebuildMergedExams();
+            }, (err) => {
+                console.error('Erro ao sincronizar provas do usuário:', err);
+                userLoaded = true;
+                if (userLoaded && sharedLoaded) hasLoadedInitialExams = true;
+            });
+
+            const sharedExamsCol = collection(db, 'artifacts', appId, 'public', 'data', 'shared_exams');
+            unsubSharedExams = onSnapshot(sharedExamsCol, (snapshot) => {
+                sharedExamsMap.clear();
+                snapshot.forEach(docSnap => {
+                    sharedExamsMap.set(docSnap.id, docSnap.data());
+                });
+                sharedLoaded = true;
+                if (userLoaded && sharedLoaded) hasLoadedInitialExams = true;
+                rebuildMergedExams();
+            }, (err) => {
+                console.error('Erro ao sincronizar provas compartilhadas:', err);
+                sharedLoaded = true;
+                if (userLoaded && sharedLoaded) hasLoadedInitialExams = true;
+            });
+
+            const resultsCol = collection(db, 'artifacts', appId, 'public', 'data', 'exam_results');
+            unsubResults = onSnapshot(resultsCol, (snapshot) => {
+                const list = [];
+                snapshot.forEach(docSnap => {
+                    list.push(docSnap.data());
+                });
+                state.results = list.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+                renderResultsTab();
+            }, (err) => {
+                console.error('Erro ao sincronizar resultados:', err);
+            });
+        }
+
+        async function saveExamToCloud(exam, silent = false) {
+            if (!exam) return;
+            exam.updatedAt = Date.now();
+            if (!currentUser || !db) {
+                if (!silent) showToast('Prova salva localmente!', 'success');
+                return;
+            }
+            if (!silent) updateCloudBadge('saving', 'Salvando na nuvem...');
+
+            try {
+                const userExamRef = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'exams', exam.id);
+                await setDoc(userExamRef, exam);
+
+                const sharedExamRef = doc(db, 'artifacts', appId, 'public', 'data', 'shared_exams', exam.id);
+                await setDoc(sharedExamRef, exam);
+
+                updateCloudBadge('online', 'Nuvem sincronizada');
+                if (!silent) showToast(`Prova "${exam.title}" salva na nuvem!`, 'success');
+            } catch (err) {
+                console.error('Erro ao salvar prova na nuvem:', err);
+                updateCloudBadge('offline', 'Erro ao sincronizar');
+                if (!silent) showToast('Erro ao salvar prova na nuvem.', 'error');
+            }
+        }
+
+        function scheduleExamSave() {
+            const exam = getActiveExam();
+            if (!exam) return;
+            renderPrintableSheet(exam);
+            updateActiveExamBadges(exam);
+            clearTimeout(saveExamDebounceTimer);
+            saveExamDebounceTimer = setTimeout(() => {
+                saveExamToCloud(exam, true);
+            }, 600);
+        }
+
+        async function loadExamByCode(codeInput, silent = false) {
+            const cleanCode = codeInput.trim().toUpperCase();
+            if (!cleanCode) return null;
+
+            const localFound = state.exams.find(e => e.id === cleanCode);
+            if (localFound) {
+                state.activeExamId = localFound.id;
+                renderAll();
+                if (!silent) showToast(`Prova "${localFound.title}" ativada!`, 'success');
+                return localFound;
+            }
+
+            if (!currentUser || !db) return null;
+
+            try {
+                const sharedRef = doc(db, 'artifacts', appId, 'public', 'data', 'shared_exams', cleanCode);
+                const snap = await getDoc(sharedRef);
+                if (!snap.exists()) {
+                    if (!silent) showToast('Código de prova não encontrado na nuvem.', 'error');
+                    return null;
+                }
+                const examData = snap.data();
+                const userExamRef = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'exams', examData.id);
+                await setDoc(userExamRef, examData);
+
+                state.activeExamId = examData.id;
+                renderAll();
+                if (!silent) showToast(`Prova "${examData.title}" carregada da nuvem!`, 'success');
+                return examData;
+            } catch (err) {
+                console.error(err);
+                if (!silent) showToast('Erro ao buscar prova pelo código.', 'error');
+                return null;
+            }
+        }
+
+        // =========================================================================
+        // 4. UTILITÁRIOS DE UI (TOAST, MODAL, ABAS)
+        // =========================================================================
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toast-container');
+            const colors = {
+                success: 'bg-emerald-600 text-white',
+                error: 'bg-rose-600 text-white',
+                info: 'bg-slate-900 text-white',
+                warning: 'bg-amber-500 text-slate-950'
+            };
+            const el = document.createElement('div');
+            el.className = `${colors[type] || colors.info} px-4 py-3 rounded-xl shadow-lg text-xs sm:text-sm font-medium flex items-center justify-between gap-3 pointer-events-auto transition-all duration-300`;
+            el.innerHTML = `<span>${message}</span>`;
+            container.appendChild(el);
+            setTimeout(() => {
+                el.style.opacity = '0';
+                setTimeout(() => el.remove(), 300);
+            }, 3400);
+        }
+
+        function showConfirmModal(title, message, onConfirm) {
+            const modal = document.getElementById('confirm-modal');
+            document.getElementById('confirm-modal-title').textContent = title;
+            document.getElementById('confirm-modal-msg').textContent = message;
+            modal.classList.remove('hidden');
+
+            const okBtn = document.getElementById('confirm-modal-ok');
+            const cancelBtn = document.getElementById('confirm-modal-cancel');
+
+            const cleanup = () => modal.classList.add('hidden');
+            okBtn.onclick = () => { cleanup(); onConfirm(); };
+            cancelBtn.onclick = cleanup;
+        }
+
+        window.closeModal = function(id) {
+            document.getElementById(id).classList.add('hidden');
+        };
+
+        document.querySelectorAll('.tab-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const targetId = btn.dataset.tab;
+                document.querySelectorAll('.tab-btn').forEach(b => {
+                    b.classList.remove('active', 'border-indigo-600', 'text-indigo-600');
+                    b.classList.add('border-transparent', 'text-slate-500');
+                });
+                btn.classList.add('active', 'border-indigo-600', 'text-indigo-600');
+                btn.classList.remove('border-transparent', 'text-slate-500');
+
+                document.querySelectorAll('.tab-panel').forEach(panel => panel.classList.add('hidden'));
+                document.getElementById(targetId).classList.remove('hidden');
+
+                if (targetId !== 'tab-corrigir' && cameraStream) {
+                    stopCameraStream();
+                }
+                if (targetId === 'tab-resultados') {
+                    renderResultsTab();
+                }
+            });
+        });
+
+        // =========================================================================
+        // 5. ABA 1: EDITOR DE GABARITO (OBJETIVAS + ABERTAS 32 LETRAS) & CARTÃO
+        // =========================================================================
+        function updateActiveExamBadges(exam) {
+            if (!exam) return;
+            document.getElementById('header-exam-code').textContent = exam.id;
+            document.getElementById('exams-count').textContent = state.exams.length;
+            document.getElementById('scan-exam-badge').textContent = `Prova: ${exam.title} (${exam.id})`;
+            document.getElementById('stats-exam-subtitle').textContent = `${exam.title} • ${exam.subject} • ${exam.studentClass}`;
+        }
+
+        function renderAll() {
+            const exam = getActiveExam();
+            if (!exam) return;
+
+            document.getElementById('exam-title').value = exam.title || '';
+            document.getElementById('exam-subject').value = exam.subject || '';
+            document.getElementById('exam-class').value = exam.studentClass || '';
+            document.getElementById('exam-total-score').value = exam.totalScore || 10;
+            document.getElementById('exam-q-count').value = exam.questions.length;
+
+            updateActiveExamBadges(exam);
+            renderQuestionsEditor(exam);
+            renderPrintableSheet(exam);
+            renderResultsTab();
+        }
+
+        function renderQuestionsEditor(exam) {
+            const container = document.getElementById('questions-editor-list');
+            container.innerHTML = exam.questions.map((q, idx) => {
+                const isOpen = q.type === 'open';
+                return `
+                <div class="p-3 rounded-xl border ${isOpen ? 'border-indigo-200 bg-indigo-50/30' : 'border-slate-200 bg-slate-50/70'} transition">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex items-center gap-2">
+                            <span class="w-7 h-7 rounded-lg bg-slate-900 text-white text-xs font-extrabold flex items-center justify-center shrink-0">
+                                ${String(q.num).padStart(2, '0')}
+                            </span>
+                            <!-- Alternar Objetiva vs Aberta -->
+                            <div class="inline-flex rounded-lg bg-slate-200 p-0.5 text-[11px] font-bold">
+                                <button type="button" onclick="setQuestionType(${idx}, 'objective')"
+                                    class="px-2 py-1 rounded-md transition ${!isOpen ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'}">
+                                    Objetiva
+                                </button>
+                                <button type="button" onclick="setQuestionType(${idx}, 'open')"
+                                    class="px-2 py-1 rounded-md transition ${isOpen ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}">
+                                    Aberta (32)
+                                </button>
+                            </div>
+                        </div>
+
+                        ${!isOpen ? `
+                        <div class="flex items-center gap-1.5">
+                            ${OPTIONS.map(opt => `
+                                <button type="button"
+                                    onclick="setQuestionAnswer(${idx}, '${opt}')"
+                                    class="w-9 h-9 rounded-lg text-xs font-extrabold border transition ${
+                                        q.answer === opt
+                                            ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm'
+                                            : 'bg-white border-slate-300 text-slate-700 hover:border-indigo-400'
+                                    }">
+                                    ${opt}
+                                </button>
+                            `).join('')}
+                        </div>
+                        ` : `
+                        <span class="text-[11px] font-semibold text-indigo-700 bg-indigo-100 px-2.5 py-1 rounded-lg">
+                            32 quadrículos (Letra Maiúscula)
+                        </span>
+                        `}
+                    </div>
+
+                    ${isOpen ? `
+                    <div class="mt-2.5">
+                        <div class="flex items-center justify-between mb-1">
+                            <span class="text-[10px] font-semibold text-indigo-700">Gabarito / Palavras-chave (Máx. 32 caracteres):</span>
+                            <span class="text-[10px] font-mono text-slate-500">${(q.expectedAnswer || '').length}/32</span>
+                        </div>
+                        <input type="text" maxlength="32" value="${(q.expectedAnswer || '').replace(/"/g, '&quot;')}" 
+                            oninput="this.value = this.value.toUpperCase(); setExpectedOpenAnswer(${idx}, this.value)"
+                            placeholder="EX: FOTOSSINTESE / BRASIL..." 
+                            class="w-full px-3 py-2 rounded-lg border border-indigo-200 bg-white text-xs font-bold uppercase text-slate-800 focus:ring-2 focus:ring-indigo-500 outline-none">
+                    </div>
+                    ` : ''}
+                </div>
+            `}).join('');
+        }
+
+        // Renderiza a Folha de Respostas A5 com QR Code Centralizado, Bolinhas Objetivas e Grade de 32 Quadrículos
+        function renderPrintableSheet(exam) {
+            document.getElementById('sheet-title').textContent = exam.title || 'AVALIAÇÃO OBJETIVA';
+            document.getElementById('sheet-subject').textContent = `Disciplina: ${exam.subject || 'Geral'}`;
+            document.getElementById('sheet-class').textContent = `Turma: ${exam.studentClass || '______'}`;
+            document.getElementById('sheet-qr-code-text').textContent = exam.id;
+
+            // Gera o QR Code grande centralizado contendo o identificador único da prova
+            const qrContainer = document.getElementById('sheet-qrcode');
+            if (qrContainer) {
+                qrContainer.innerHTML = '';
+                if (typeof QRCode !== 'undefined') {
+                    new QRCode(qrContainer, {
+                        text: `FLASH:${exam.id}`,
+                        width: 192,
+                        height: 192,
+                        colorDark: "#0f172a",
+                        colorLight: "#ffffff",
+                        correctLevel: QRCode.CorrectLevel.M
+                    });
+                }
+            }
+
+            // Renderiza as 16 caixas individuais do Nome do Aluno
+            const nameBoxes = document.getElementById('sheet-name-boxes');
+            if (nameBoxes) {
+                nameBoxes.innerHTML = Array.from({ length: 16 }, () =>
+                    `<div class="h-5 border-r border-b border-slate-800"></div>`
+                ).join('');
+            }
+
+            // Separa Questões Objetivas e Questões Abertas
+            const objQuestions = exam.questions.filter(q => q.type !== 'open');
+            const openQuestions = exam.questions.filter(q => q.type === 'open');
+
+            const objLabel = document.getElementById('sheet-obj-label');
+            const leftColEl = document.getElementById('sheet-bubbles-left');
+            const rightColEl = document.getElementById('sheet-bubbles-right');
+
+            if (objQuestions.length > 0) {
+                if (objLabel) objLabel.classList.remove('hidden');
+                const half = Math.ceil(objQuestions.length / 2);
+                const leftCol = objQuestions.slice(0, half);
+                const rightCol = objQuestions.slice(half);
+
+                const renderColumn = (items) => items.map(q => `
+                    <div class="flex items-center justify-between py-0.5 border-b border-slate-200">
+                        <span class="text-[10.5px] font-extrabold w-5 text-slate-900">${String(q.num).padStart(2, '0')}.</span>
+                        <div class="flex items-center gap-1">
+                            ${OPTIONS.map(opt => `<span class="bubble">${opt}</span>`).join('')}
+                        </div>
+                    </div>
+                `).join('');
+
+                leftColEl.innerHTML = renderColumn(leftCol);
+                rightColEl.innerHTML = renderColumn(rightCol);
+            } else {
+                if (objLabel) objLabel.classList.add('hidden');
+                leftColEl.innerHTML = '';
+                rightColEl.innerHTML = '';
+            }
+
+            // Renderiza Grade de 32 Quadrículos (2 linhas x 16 caixas) das Questões Abertas
+            const openWrapper = document.getElementById('sheet-open-questions-wrapper');
+            const openGrid = document.getElementById('sheet-open-grid');
+
+            if (openQuestions.length > 0) {
+                openWrapper.classList.remove('hidden');
+                const boxes32 = Array.from({ length: 32 }, (_, i) => {
+                    const topBorder = i < 16 ? 'border-t' : '';
+                    return `<div class="h-5 border-r border-b ${topBorder} border-slate-800"></div>`;
+                }).join('');
+
+                openGrid.innerHTML = openQuestions.map(q => `
+                    <div class="bg-white">
+                        <div class="flex items-center justify-between mb-1">
+                            <span class="text-[10px] font-extrabold text-slate-900 uppercase">Questão ${String(q.num).padStart(2, '0')} <span class="font-normal text-slate-500">(Máx. 32 caracteres)</span>:</span>
+                        </div>
+                        <div class="grid border-l border-slate-800" style="grid-template-columns: repeat(16, minmax(0, 1fr));">
+                            ${boxes32}
+                        </div>
+                    </div>
+                `).join('');
+            } else {
+                openWrapper.classList.add('hidden');
+                openGrid.innerHTML = '';
+            }
+        }
+
+        // Eventos dos inputs da Prova
+        document.getElementById('exam-title').addEventListener('input', (e) => {
+            const exam = getActiveExam();
+            if (!exam) return;
+            exam.title = e.target.value;
+            scheduleExamSave();
+        });
+
+        document.getElementById('exam-subject').addEventListener('input', (e) => {
+            const exam = getActiveExam();
+            if (!exam) return;
+            exam.subject = e.target.value;
+            scheduleExamSave();
+        });
+
+        document.getElementById('exam-class').addEventListener('input', (e) => {
+            const exam = getActiveExam();
+            if (!exam) return;
+            exam.studentClass = e.target.value;
+            scheduleExamSave();
+        });
+
+        document.getElementById('exam-total-score').addEventListener('input', (e) => {
+            const exam = getActiveExam();
+            if (!exam) return;
+            exam.totalScore = parseFloat(e.target.value) || 10;
+            scheduleExamSave();
+        });
+
+        document.getElementById('btn-apply-qcount').addEventListener('click', () => {
+            const exam = getActiveExam();
+            if (!exam) return;
+            let count = parseInt(document.getElementById('exam-q-count').value, 10);
+            if (isNaN(count) || count < 5) count = 5;
+            if (count > 30) count = 30;
+            document.getElementById('exam-q-count').value = count;
+
+            const current = exam.questions;
+            if (count > current.length) {
+                for (let i = current.length + 1; i <= count; i++) {
+                    current.push({
+                        num: i,
+                        type: 'objective',
+                        answer: OPTIONS[(i - 1) % 5],
+                        expectedAnswer: ''
+                    });
+                }
+            } else {
+                exam.questions = current.slice(0, count);
+            }
+            renderQuestionsEditor(exam);
+            renderPrintableSheet(exam);
+            saveExamToCloud(exam, false);
+        });
+
+        document.getElementById('btn-fill-random-key').addEventListener('click', () => {
+            const exam = getActiveExam();
+            if (!exam) return;
+            exam.questions.forEach(q => {
+                if (q.type === 'open') {
+                    q.expectedAnswer = 'RESPOSTA EXEMPLAR';
+                } else {
+                    q.answer = OPTIONS[Math.floor(Math.random() * 5)];
+                }
+            });
+            renderQuestionsEditor(exam);
+            saveExamToCloud(exam, false);
+        });
+
+        const triggerManualSave = () => {
+            const exam = getActiveExam();
+            if (!exam) return;
+            clearTimeout(saveExamDebounceTimer);
+            saveExamToCloud(exam, false);
+        };
+
+        document.getElementById('btn-save-exam').addEventListener('click', triggerManualSave);
+        document.getElementById('btn-save-exam-top').addEventListener('click', triggerManualSave);
+
+        document.getElementById('btn-new-exam').addEventListener('click', () => {
+            const newExam = createDefaultExam();
+            newExam.title = `Nova Avaliação (${state.exams.length + 1})`;
+            state.exams.unshift(newExam);
+            state.activeExamId = newExam.id;
+            renderAll();
+            saveExamToCloud(newExam, false);
+        });
+
+        window.setQuestionType = function(idx, type) {
+            const exam = getActiveExam();
+            if (!exam) return;
+            exam.questions[idx].type = type;
+            if (type === 'objective' && !exam.questions[idx].answer) {
+                exam.questions[idx].answer = 'A';
+            }
+            renderQuestionsEditor(exam);
+            renderPrintableSheet(exam);
+            saveExamToCloud(exam, true);
+        };
+
+        window.setQuestionAnswer = function(idx, option) {
+            const exam = getActiveExam();
+            if (!exam) return;
+            exam.questions[idx].answer = option;
+            renderQuestionsEditor(exam);
+            saveExamToCloud(exam, true);
+        };
+
+        window.setExpectedOpenAnswer = function(idx, text) {
+            const exam = getActiveExam();
+            if (!exam) return;
+            exam.questions[idx].expectedAnswer = text.slice(0, 32).toUpperCase();
+            scheduleExamSave();
+        };
+
+        // Função dedicada e compatível com iframes/mobile para Imprimir o Cartão-Resposta em A5
+        window.printAnswerSheet = function() {
+            const sheetEl = document.getElementById('printable-sheet');
+            if (!sheetEl) return;
+
+            // Converte o canvas do QR Code em <img> base64 para garantir que apareça na impressão
+            const qrCanvas = sheetEl.querySelector('#sheet-qrcode canvas');
+            let qrDataUrl = '';
+            if (qrCanvas) {
+                try { qrDataUrl = qrCanvas.toDataURL('image/png'); } catch (e) {}
+            }
+
+            const clonedSheet = sheetEl.cloneNode(true);
+            if (qrDataUrl) {
+                const clonedQrBox = clonedSheet.querySelector('#sheet-qrcode');
+                if (clonedQrBox) {
+                    clonedQrBox.innerHTML = `<img src="${qrDataUrl}" style="width:92px;height:92px;display:block;" />`;
+                }
+            }
+
+            const printHtml = `
+                <!DOCTYPE html>
+                <html lang="pt-BR">
+                <head>
+                    <meta charset="UTF-8">
+                    <title>Cartão-Resposta A5 - ${document.getElementById('sheet-title')?.textContent || 'Prova'}</title>
+                    <script src="https://cdn.tailwindcss.com"><\/script>
+                    <style>
+                        @page { size: A5 portrait; margin: 5mm; }
+                        html, body { width: 148mm; background: #fff; margin: 0 auto; padding: 0; font-family: sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+                        .bubble { width: 19px; height: 19px; border: 1.5px solid #0f172a; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 9px; font-weight: 700; color: #334155; }
+                        #printable-sheet { width: 100% !important; max-width: 138mm !important; padding: 3mm !important; border: 1px solid #cbd5e1 !important; box-shadow: none !important; margin: 0 auto !important; }
+                    </style>
+                </head>
+                <body>
+                    ${clonedSheet.outerHTML}
+                    <script>
+                        window.onload = function() {
+                            setTimeout(function() {
+                                window.focus();
+                                window.print();
+                            }, 500);
+                        };
+                    <\/script>
+                </body>
+                </html>
+            `;
+
+            // Tenta abrir janela dedicada de impressão (funciona fora da restrição de iframe)
+            const printWin = window.open('', '_blank', 'width=620,height=840');
+            if (printWin) {
+                printWin.document.open();
+                printWin.document.write(printHtml);
+                printWin.document.close();
+                return;
+            }
+
+            // Fallback via iframe oculto caso pop-up esteja bloqueado no navegador
+            let iframe = document.getElementById('hidden-print-frame');
+            if (iframe) iframe.remove();
+            iframe = document.createElement('iframe');
+            iframe.id = 'hidden-print-frame';
+            iframe.style.position = 'fixed';
+            iframe.style.right = '0';
+            iframe.style.bottom = '0';
+            iframe.style.width = '0';
+            iframe.style.height = '0';
+            iframe.style.border = '0';
+            document.body.appendChild(iframe);
+
+            const doc = iframe.contentWindow.document;
+            doc.open();
+            doc.write(printHtml);
+            doc.close();
+        };
+
+        // Modais e Gerenciamento de Provas na Nuvem
+        document.getElementById('btn-open-exams-modal').addEventListener('click', () => {
+            renderExamsModalList();
+            document.getElementById('modal-exams').classList.remove('hidden');
+        });
+
+        document.getElementById('btn-share-code').addEventListener('click', () => {
+            const exam = getActiveExam();
+            if (!exam) return;
+            const tempInput = document.createElement('input');
+            tempInput.value = exam.id;
+            document.body.appendChild(tempInput);
+            tempInput.select();
+            document.execCommand('copy');
+            document.body.removeChild(tempInput);
+            showToast(`Código ${exam.id} copiado! O QR Code impresso também carrega esta prova automaticamente.`, 'success');
+        });
+
+        document.getElementById('btn-fetch-by-code').addEventListener('click', async () => {
+            const code = document.getElementById('input-import-code').value;
+            const loaded = await loadExamByCode(code, false);
+            if (loaded) {
+                document.getElementById('input-import-code').value = '';
+                closeModal('modal-exams');
+            }
+        });
+
+        function renderExamsModalList() {
+            const listEl = document.getElementById('modal-exams-list');
+            if (!state.exams.length) {
+                listEl.innerHTML = `<p class="text-xs text-slate-400 text-center py-4">Nenhuma prova salva ainda.</p>`;
+                return;
+            }
+            listEl.innerHTML = state.exams.map(ex => {
+                const isActive = ex.id === state.activeExamId;
+                const openCount = (ex.questions || []).filter(q => q.type === 'open').length;
+                return `
+                    <div class="flex items-center justify-between p-3 rounded-xl border ${isActive ? 'border-indigo-500 bg-indigo-50/60' : 'border-slate-200 hover:bg-slate-50'}">
+                        <div class="cursor-pointer flex-1" onclick="selectExamFromModal('${ex.id}')">
+                            <div class="flex items-center gap-2">
+                                <span class="text-xs font-extrabold text-slate-900">${ex.title}</span>
+                                <span class="text-[10px] font-mono bg-slate-200 text-slate-700 px-1.5 py-0.5 rounded">${ex.id}</span>
+                            </div>
+                            <p class="text-[11px] text-slate-500 mt-0.5">${ex.subject} • ${ex.studentClass} • ${ex.questions.length} questões ${openCount > 0 ? `(${openCount} abertas)` : ''}</p>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <button onclick="selectExamFromModal('${ex.id}')" class="px-2.5 py-1.5 rounded-lg text-xs font-bold ${isActive ? 'bg-indigo-600 text-white' : 'bg-slate-200 text-slate-700 hover:bg-indigo-600 hover:text-white'} transition">
+                                ${isActive ? 'Ativa' : 'Abrir'}
+                            </button>
+                            ${state.exams.length > 1 ? `
+                            <button onclick="deleteExamFromCloud('${ex.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" title="Excluir prova">
+                                <i data-lucide="trash-2" class="w-4 h-4"></i>
+                            </button>
+                            ` : ''}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+            lucide.createIcons();
+        }
+
+        window.selectExamFromModal = function(id) {
+            state.activeExamId = id;
+            renderAll();
+            closeModal('modal-exams');
+            showToast('Prova selecionada!', 'info');
+        };
+
+        window.deleteExamFromCloud = function(id) {
+            showConfirmModal('Excluir Prova', 'Deseja excluir esta prova da nuvem? Os resultados dela não serão apagados.', async () => {
+                if (currentUser && db) {
+                    await deleteDoc(doc(db, 'artifacts', appId, 'users', currentUser.uid, 'exams', id));
+                    await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'shared_exams', id));
+                }
+                userExamsMap.delete(id);
+                sharedExamsMap.delete(id);
+                rebuildMergedExams();
+                renderExamsModalList();
+                showToast('Prova excluída.', 'info');
+            });
+        };
+
+        // =========================================================================
+        // 6. ABA 2: CÂMERA AO VIVO, LEITURA DE QR CODE E CORREÇÃO COM IA GEMINI
+        // =========================================================================
+        const videoEl = document.getElementById('camera-video');
+        const canvasEl = document.getElementById('capture-canvas');
+        const detectCanvas = document.getElementById('detect-canvas');
+        const previewImg = document.getElementById('captured-preview');
+        const placeholderEl = document.getElementById('camera-placeholder');
+        const framingGuide = document.getElementById('framing-guide');
+
+        function updateQrUiStatus(detectedCode, isReadyToCapture = false) {
+            const dot = document.getElementById('qr-indicator-dot');
+            const text = document.getElementById('qr-status-text');
+            const codePill = document.getElementById('qr-detected-code');
+            const targetBox = document.getElementById('qr-target-box');
+
+            if (detectedCode) {
+                dot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping';
+                text.textContent = isReadyToCapture
+                    ? 'QR Code confirmado! Iniciando correção da IA...'
+                    : `QR Code lido (${detectedCode})! Mantenha firme...`;
+                text.className = 'text-xs font-bold text-emerald-700';
+                codePill.textContent = detectedCode;
+                codePill.classList.remove('hidden');
+                if (targetBox) {
+                    targetBox.className = 'px-2.5 py-1 rounded-lg border-2 border-emerald-400 bg-emerald-950/80 text-emerald-300 text-[10px] font-bold flex items-center gap-1';
+                    targetBox.innerHTML = `<i data-lucide="check-circle" class="w-3.5 h-3.5"></i><span>${detectedCode}</span>`;
+                }
+            } else {
+                dot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse';
+                text.textContent = 'Procurando QR Code da prova no cabeçalho...';
+                text.className = 'text-xs font-semibold text-slate-600';
+                codePill.classList.add('hidden');
+                if (targetBox) {
+                    targetBox.className = 'px-2.5 py-1 rounded-lg border-2 border-dashed border-amber-400 bg-black/50 text-amber-300 text-[10px] font-bold flex items-center gap-1';
+                    targetBox.innerHTML = `<i data-lucide="qr-code" class="w-3.5 h-3.5"></i><span>Enquadre o QR Code aqui</span>`;
+                }
+            }
+            lucide.createIcons();
+        }
+
+        function stopQrDetectionLoop() {
+            if (qrLoopTimer) {
+                clearInterval(qrLoopTimer);
+                qrLoopTimer = null;
+            }
+            qrStableFrames = 0;
+            lastDetectedQrCode = null;
+        }
+
+        function decodeQrFromCanvas(canvas, ctx) {
+            if (typeof jsQR === 'undefined') return null;
+            const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            const code = jsQR(imageData.data, imageData.width, imageData.height, {
+                inversionAttempts: "dontInvert",
+            });
+            if (code && code.data) {
+                const raw = code.data.trim().toUpperCase();
+                if (raw.startsWith('FLASH:')) {
+                    return raw.replace('FLASH:', '').trim();
+                }
+                if (raw.startsWith('PRV-')) {
+                    return raw;
+                }
+            }
+            return null;
+        }
+
+        function startQrDetectionLoop() {
+            stopQrDetectionLoop();
+            qrLoopTimer = setInterval(async () => {
+                if (!cameraStream || isProcessingCapture || videoEl.readyState < 2 || !videoEl.videoWidth) return;
+
+                const dCtx = detectCanvas.getContext('2d', { willReadFrequently: true });
+                const scale = Math.min(1, 720 / videoEl.videoWidth);
+                detectCanvas.width = Math.floor(videoEl.videoWidth * scale);
+                detectCanvas.height = Math.floor(videoEl.videoHeight * scale);
+                dCtx.drawImage(videoEl, 0, 0, detectCanvas.width, detectCanvas.height);
+
+                const detectedCode = decodeQrFromCanvas(detectCanvas, dCtx);
+
+                if (detectedCode) {
+                    if (detectedCode === lastDetectedQrCode) {
+                        qrStableFrames++;
+                    } else {
+                        lastDetectedQrCode = detectedCode;
+                        qrStableFrames = 1;
+                    }
+
+                    if (getActiveExam()?.id !== detectedCode) {
+                        await loadExamByCode(detectedCode, true);
+                    }
+
+                    const autoEnabled = document.getElementById('toggle-auto-capture').checked;
+                    updateQrUiStatus(detectedCode, autoEnabled && qrStableFrames >= 2);
+
+                    if (autoEnabled && qrStableFrames >= 2 && !isProcessingCapture) {
+                        stopQrDetectionLoop();
+                        captureCurrentFrameAndAnalyze(detectedCode);
+                    }
+                } else {
+                    qrStableFrames = 0;
+                    lastDetectedQrCode = null;
+                    updateQrUiStatus(null, false);
+                }
+            }, 350);
+        }
+
+        function stopCameraStream() {
+            stopQrDetectionLoop();
+            if (cameraStream) {
+                cameraStream.getTracks().forEach(track => track.stop());
+                cameraStream = null;
+            }
+            isTorchOn = false;
+            const torchBtn = document.getElementById('btn-toggle-torch');
+            if (torchBtn) {
+                torchBtn.classList.add('hidden');
+                torchBtn.classList.remove('bg-amber-300', 'ring-2', 'ring-amber-400');
+                torchBtn.classList.add('bg-amber-500');
+            }
+            const torchLabel = document.getElementById('torch-btn-label');
+            if (torchLabel) torchLabel.textContent = 'Lanterna';
+
+            videoEl.srcObject = null;
+            videoEl.classList.add('hidden');
+            framingGuide.classList.add('hidden');
+            document.getElementById('btn-capture-photo').classList.add('hidden');
+        }
+
+        document.getElementById('btn-toggle-torch').addEventListener('click', async () => {
+            if (!cameraStream) return;
+            const videoTrack = cameraStream.getVideoTracks()[0];
+            if (!videoTrack) return;
+
+            const capabilities = typeof videoTrack.getCapabilities === 'function' ? videoTrack.getCapabilities() : {};
+            if (!capabilities.torch) {
+                showToast('Lanterna não suportada por esta câmera ou navegador.', 'warning');
+                return;
+            }
+
+            try {
+                isTorchOn = !isTorchOn;
+                await videoTrack.applyConstraints({
+                    advanced: [{ torch: isTorchOn }]
+                });
+
+                const torchBtn = document.getElementById('btn-toggle-torch');
+                const torchLabel = document.getElementById('torch-btn-label');
+                if (isTorchOn) {
+                    torchBtn.classList.remove('bg-amber-500');
+                    torchBtn.classList.add('bg-amber-300', 'ring-2', 'ring-amber-400');
+                    torchLabel.textContent = 'Lanterna Ligada';
+                } else {
+                    torchBtn.classList.remove('bg-amber-300', 'ring-2', 'ring-amber-400');
+                    torchBtn.classList.add('bg-amber-500');
+                    torchLabel.textContent = 'Lanterna';
+                }
+            } catch (err) {
+                console.error('Erro ao alternar lanterna:', err);
+                isTorchOn = false;
+                showToast('Não foi possível ativar o flash neste dispositivo.', 'warning');
+            }
+        });
+
+        document.getElementById('btn-start-camera').addEventListener('click', async () => {
+            try {
+                stopCameraStream();
+                isProcessingCapture = false;
+                previewImg.classList.add('hidden');
+                placeholderEl.classList.add('hidden');
+                document.getElementById('btn-retake-photo').classList.add('hidden');
+
+                let stream = null;
+                try {
+                    stream = await navigator.mediaDevices.getUserMedia({
+                        video: { facingMode: { ideal: 'environment' } },
+                        audio: false
+                    });
+                } catch (e) {
+                    stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+                }
+
+                cameraStream = stream;
+                videoEl.srcObject = stream;
+                videoEl.muted = true;
+                videoEl.setAttribute('playsinline', 'true');
+                videoEl.classList.remove('hidden');
+
+                await videoEl.play();
+
+                framingGuide.classList.remove('hidden');
+                document.getElementById('btn-capture-photo').classList.remove('hidden');
+                document.getElementById('btn-start-camera').classList.add('hidden');
+
+                // Exibe o botão de lanterna se o dispositivo/câmera suportar flash (ou em mobile)
+                const videoTrack = stream.getVideoTracks()[0];
+                const caps = videoTrack && typeof videoTrack.getCapabilities === 'function' ? videoTrack.getCapabilities() : {};
+                if (caps.torch || /Android|iPhone|iPad/i.test(navigator.userAgent)) {
+                    document.getElementById('btn-toggle-torch').classList.remove('hidden');
+                }
+
+                updateQrUiStatus(null, false);
+                startQrDetectionLoop();
+            } catch (err) {
+                console.error(err);
+                placeholderEl.classList.remove('hidden');
+                showToast('Não foi possível acessar a câmera. Verifique as permissões ou use "Enviar Foto".', 'error');
+            }
+        });
+
+        async function captureCurrentFrameAndAnalyze(preDetectedQrCode = null) {
+            if (!cameraStream || isProcessingCapture) return;
+            if (!videoEl.videoWidth || !videoEl.videoHeight) {
+                showToast('Aguarde a imagem da câmera carregar.', 'warning');
+                return;
+            }
+
+            isProcessingCapture = true;
+
+            // Redimensiona para no máximo 640px no maior lado (envio instantâneo pela rede)
+            const MAX_DIM = 640;
+            const scale = Math.min(1, MAX_DIM / Math.max(videoEl.videoWidth, videoEl.videoHeight));
+            canvasEl.width = Math.round(videoEl.videoWidth * scale);
+            canvasEl.height = Math.round(videoEl.videoHeight * scale);
+
+            const ctx = canvasEl.getContext('2d', { willReadFrequently: true });
+            ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
+
+            const qrFromPhoto = preDetectedQrCode || decodeQrFromCanvas(canvasEl, ctx);
+            if (qrFromPhoto) {
+                updateQrUiStatus(qrFromPhoto, true);
+                if (getActiveExam()?.id !== qrFromPhoto) {
+                    await loadExamByCode(qrFromPhoto, true);
+                }
+            }
+
+            const dataUrl = canvasEl.toDataURL('image/jpeg', 0.70);
+            stopCameraStream();
+
+            previewImg.src = dataUrl;
+            previewImg.classList.remove('hidden');
+            document.getElementById('btn-retake-photo').classList.remove('hidden');
+
+            try {
+                await analyzeSheetWithGemini(dataUrl.split(',')[1], 'image/jpeg');
+            } finally {
+                isProcessingCapture = false;
+            }
+        }
+
+        document.getElementById('btn-capture-photo').addEventListener('click', () => {
+            stopQrDetectionLoop();
+            captureCurrentFrameAndAnalyze(lastDetectedQrCode);
+        });
+
+        document.getElementById('btn-retake-photo').addEventListener('click', () => {
+            document.getElementById('btn-start-camera').click();
+        });
+
+        document.getElementById('file-upload-input').addEventListener('change', (e) => {
+            const file = e.target.files?.[0];
+            if (!file) return;
+            stopCameraStream();
+            document.getElementById('btn-start-camera').classList.remove('hidden');
+            document.getElementById('btn-retake-photo').classList.add('hidden');
+            placeholderEl.classList.add('hidden');
+
+            const reader = new FileReader();
+            reader.onload = (ev) => {
+                const rawDataUrl = ev.target.result;
+                const tempImg = new Image();
+                tempImg.onload = async () => {
+                    const MAX_DIM = 640;
+                    const scale = Math.min(1, MAX_DIM / Math.max(tempImg.width, tempImg.height));
+                    canvasEl.width = Math.round(tempImg.width * scale);
+                    canvasEl.height = Math.round(tempImg.height * scale);
+                    const cCtx = canvasEl.getContext('2d', { willReadFrequently: true });
+                    cCtx.drawImage(tempImg, 0, 0, canvasEl.width, canvasEl.height);
+
+                    const optimizedDataUrl = canvasEl.toDataURL('image/jpeg', 0.70);
+                    previewImg.src = optimizedDataUrl;
+                    previewImg.classList.remove('hidden');
+
+                    const qrFromFile = decodeQrFromCanvas(canvasEl, cCtx);
+                    if (qrFromFile) {
+                        updateQrUiStatus(qrFromFile, true);
+                        await loadExamByCode(qrFromFile, false);
+                    }
+                    const base64 = optimizedDataUrl.split(',')[1];
+                    await analyzeSheetWithGemini(base64, 'image/jpeg');
+                };
+                tempImg.src = rawDataUrl;
+            };
+            reader.readAsDataURL(file);
+            e.target.value = '';
+        });
+
+        async function fetchWithBackoff(url, options, maxRetries = 2, baseDelay = 500) {
+            for (let attempt = 0; attempt <= maxRetries; attempt++) {
+                try {
+                    const res = await fetch(url, options);
+                    if (res.ok || (res.status !== 429 && res.status < 500)) {
+                        return res;
+                    }
+                } catch (err) {
+                    if (attempt === maxRetries) throw err;
+                }
+                if (attempt < maxRetries) {
+                    await new Promise(r => setTimeout(r, baseDelay * Math.pow(2, attempt)));
+                }
+            }
+            return null;
+        }
+
+        // Leitura Óptica Direta e Rápida com IA Gemini Vision (gemini-3-flash-preview)
+        async function analyzeSheetWithGemini(base64Image, mimeType) {
+            let exam = getActiveExam();
+            if (!exam && state.exams.length > 0) {
+                exam = state.exams[0];
+                state.activeExamId = exam.id;
+            }
+            if (!exam) {
+                showToast('Nenhuma prova ativa encontrada para corrigir.', 'error');
+                return;
+            }
+
+            const overlay = document.getElementById('ai-scanning-overlay');
+            const statusPill = document.getElementById('scan-status-pill');
+
+            overlay.classList.remove('hidden');
+            statusPill.textContent = 'Lendo cartão...';
+            statusPill.className = 'text-xs font-semibold px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-700';
+
+            const questionsSpec = exam.questions.map(q => {
+                if (q.type === 'open') {
+                    return `Q${q.num}:ABERTA(gab="${q.expectedAnswer || ''}")`;
+                }
+                return `Q${q.num}:OBJ`;
+            }).join(',');
+
+            const prompt = `Leia este cartão-resposta com precisão:
+- "name": leia as 16 caixas de NOME DO ALUNO em MAIÚSCULAS.
+- "ans": (${questionsSpec}). Para OBJ retorne "opt" ("A","B","C","D","E" ou "" se em branco/dupla). Para ABERTA retorne "txt" (32 caixas em MAIÚSCULAS) e "sc" (0, 0.5 ou 1 comparando com gab).`;
+
+            const payload = {
+                contents: [{
+                    role: 'user',
+                    parts: [
+                        { text: prompt },
+                        { inlineData: { mimeType: mimeType, data: base64Image } }
+                    ]
+                }],
+                generationConfig: {
+                    temperature: 0,
+                    maxOutputTokens: 380,
+                    thinkingConfig: { thinkingBudget: 0 },
+                    responseMimeType: "application/json",
+                    responseSchema: {
+                        type: "OBJECT",
+                        properties: {
+                            name: { type: "STRING" },
+                            ans: {
+                                type: "ARRAY",
+                                items: {
+                                    type: "OBJECT",
+                                    properties: {
+                                        n: { type: "INTEGER" },
+                                        opt: { type: "STRING" },
+                                        txt: { type: "STRING" },
+                                        sc: { type: "NUMBER" }
+                                    },
+                                    required: ["n"]
+                                }
+                            }
+                        },
+                        required: ["name", "ans"]
+                    }
+                }
+            };
+
+            const apiKey = "";
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+            try {
+                const response = await fetchWithBackoff(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                }, 2, 500);
+
+                if (!response || !response.ok) {
+                    throw new Error(`Erro na API (${response?.status || 'sem resposta'})`);
+                }
+
+                const result = await response.json();
+                const rawText = result.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (!rawText) throw new Error('Resposta vazia da IA');
+
+                const cleanJson = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+                const parsed = JSON.parse(cleanJson);
+                const rawAnswers = Array.isArray(parsed.ans) ? parsed.ans : [];
+
+                currentScan.studentName = (parsed.name || '').trim().toUpperCase();
+                currentScan.answers = exam.questions.map((q, idx) => {
+                    const found = rawAnswers.find(a => Number(a.n) === Number(q.num)) || rawAnswers[idx];
+                    if (q.type === 'open') {
+                        const rawSc = Number(found?.sc);
+                        const scoreRatio = !isNaN(rawSc) ? Math.min(1, Math.max(0, rawSc)) : 0;
+                        return {
+                            num: q.num,
+                            type: 'open',
+                            writtenText: (found?.txt || '').toUpperCase().slice(0, 32),
+                            openScore: scoreRatio,
+                            feedback: '',
+                            expectedAnswer: q.expectedAnswer || ''
+                        };
+                    } else {
+                        const opt = (found?.opt || '').trim().toUpperCase();
+                        return {
+                            num: q.num,
+                            type: 'objective',
+                            selected: OPTIONS.includes(opt) ? opt : ''
+                        };
+                    }
+                });
+
+                document.getElementById('scanned-student-name').value = currentScan.studentName;
+                recalculateCurrentScan();
+
+                statusPill.textContent = `Corrigido (${exam.id})`;
+                statusPill.className = 'text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700';
+                document.getElementById('btn-save-result').disabled = false;
+                showToast(`Cartão corrigido! Nota: ${currentScan.score.toFixed(1)}`, 'success');
+            } catch (err) {
+                console.error('Erro na correção:', err);
+                statusPill.textContent = 'Erro na leitura';
+                statusPill.className = 'text-xs font-semibold px-2.5 py-1 rounded-full bg-rose-100 text-rose-700';
+                showToast('Falha ao processar a imagem. Tente novamente com boa luz.', 'error');
+            } finally {
+                overlay.classList.add('hidden');
+            }
+        }
+
+        function recalculateCurrentScan() {
+            const exam = getActiveExam();
+            if (!exam) return;
+
+            let earnedPoints = 0;
+            let correctCount = 0;
+            let wrongCount = 0;
+
+            const qCount = exam.questions.length;
+            const pointsPerQuestion = exam.totalScore / qCount;
+
+            currentScan.answers.forEach((ans, idx) => {
+                const q = exam.questions[idx];
+                if (!q) return;
+
+                if (q.type === 'open') {
+                    const ratio = ans.openScore || 0;
+                    earnedPoints += pointsPerQuestion * ratio;
+                    if (ratio >= 0.7) correctCount++;
+                    else wrongCount++;
+                } else {
+                    const isCorrect = ans.selected !== '' && ans.selected === q.answer;
+                    if (isCorrect) {
+                        earnedPoints += pointsPerQuestion;
+                        correctCount++;
+                    } else {
+                        wrongCount++;
+                    }
+                }
+            });
+
+            currentScan.score = Number(earnedPoints.toFixed(2));
+            currentScan.correctCount = correctCount;
+            currentScan.wrongCount = wrongCount;
+
+            document.getElementById('res-score').textContent = currentScan.score.toFixed(1);
+            document.getElementById('res-correct').textContent = `${correctCount}/${qCount}`;
+            document.getElementById('res-wrong').textContent = wrongCount;
+
+            renderScannedAnswersGrid(exam);
+        }
+
+        function renderScannedAnswersGrid(exam) {
+            const container = document.getElementById('scanned-answers-grid');
+            container.innerHTML = currentScan.answers.map((ans, idx) => {
+                const q = exam.questions[idx];
+                if (!q) return '';
+
+                if (q.type === 'open') {
+                    const ratio = ans.openScore || 0;
+                    const borderClass = ratio >= 0.9 ? 'border-emerald-200 bg-emerald-50/40' : ratio >= 0.4 ? 'border-amber-200 bg-amber-50/40' : 'border-rose-200 bg-rose-50/40';
+                    return `
+                    <div class="p-3 rounded-xl border ${borderClass} space-y-2">
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="flex items-center gap-2">
+                                <span class="w-6 h-6 rounded-md bg-indigo-600 text-white text-xs font-bold flex items-center justify-center">
+                                    ${String(ans.num).padStart(2, '0')}
+                                </span>
+                                <span class="text-xs font-bold text-slate-800">Questão Aberta</span>
+                            </div>
+                            <div class="flex items-center gap-1">
+                                <button type="button" onclick="overrideOpenScore(${idx}, 0)" class="px-2 py-1 rounded text-[11px] font-bold border ${ratio === 0 ? 'bg-rose-600 text-white border-rose-600' : 'bg-white text-slate-600 border-slate-300'}">0%</button>
+                                <button type="button" onclick="overrideOpenScore(${idx}, 0.5)" class="px-2 py-1 rounded text-[11px] font-bold border ${ratio === 0.5 ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-slate-600 border-slate-300'}">50%</button>
+                                <button type="button" onclick="overrideOpenScore(${idx}, 1)" class="px-2 py-1 rounded text-[11px] font-bold border ${ratio === 1 ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-600 border-slate-300'}">100%</button>
+                            </div>
+                        </div>
+                        <div class="text-xs bg-white p-2 rounded-lg border border-slate-200">
+                            <span class="font-semibold text-slate-500">Lido nas 32 caixas:</span>
+                            <span class="font-mono font-bold text-slate-900 uppercase">${ans.writtenText || '(Em branco)'}</span>
+                        </div>
+                        ${ans.feedback ? `<p class="text-[11px] text-slate-600"><strong>IA:</strong> ${ans.feedback}</p>` : ''}
+                    </div>
+                    `;
+                }
+
+                const official = q.answer;
+                const isCorrect = ans.selected === official;
+                return `
+                    <div class="flex items-center justify-between p-2.5 rounded-xl border ${
+                        isCorrect ? 'border-emerald-200 bg-emerald-50/40' : 'border-rose-200 bg-rose-50/40'
+                    }">
+                        <div class="flex items-center gap-2">
+                            <span class="w-6 h-6 rounded-md text-xs font-bold flex items-center justify-center ${
+                                isCorrect ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'
+                            }">
+                                ${String(ans.num).padStart(2, '0')}
+                            </span>
+                            <span class="text-[11px] font-semibold text-slate-500">Gab: <strong class="text-slate-800">${official}</strong></span>
+                        </div>
+                        <div class="flex items-center gap-1">
+                            ${OPTIONS.map(opt => {
+                                const isSelected = ans.selected === opt;
+                                let btnStyle = 'bg-white border-slate-300 text-slate-600 hover:border-indigo-400';
+                                if (isSelected && opt === official) btnStyle = 'bg-emerald-600 border-emerald-600 text-white font-extrabold';
+                                else if (isSelected && opt !== official) btnStyle = 'bg-rose-600 border-rose-600 text-white font-extrabold';
+                                return `
+                                    <button type="button" onclick="overrideScannedOption(${idx}, '${opt}')"
+                                        class="w-7 h-7 rounded-lg text-xs border transition ${btnStyle}">
+                                        ${opt}
+                                    </button>
+                                `;
+                            }).join('')}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        window.overrideScannedOption = function(idx, opt) {
+            currentScan.answers[idx].selected = currentScan.answers[idx].selected === opt ? '' : opt;
+            recalculateCurrentScan();
+        };
+
+        window.overrideOpenScore = function(idx, ratio) {
+            currentScan.answers[idx].openScore = ratio;
+            recalculateCurrentScan();
+        };
+
+        // Salvar Resultado do Aluno na Nuvem
+        document.getElementById('btn-save-result').addEventListener('click', async () => {
+            const exam = getActiveExam();
+            if (!exam || !currentScan.answers.length) return;
+
+            const nameInput = document.getElementById('scanned-student-name').value.trim().toUpperCase();
+            const studentName = nameInput || `ALUNO ${state.results.filter(r => r.examId === exam.id).length + 1}`;
+            const resultId = crypto.randomUUID();
+
+            const record = {
+                id: resultId,
+                examId: exam.id,
+                examTitle: exam.title,
+                studentClass: exam.studentClass,
+                studentName,
+                score: currentScan.score,
+                totalScore: exam.totalScore,
+                correctCount: currentScan.correctCount,
+                wrongCount: currentScan.wrongCount,
+                totalQuestions: exam.questions.length,
+                answers: JSON.stringify(currentScan.answers),
+                timestamp: Date.now()
+            };
+
+            if (currentUser && db) {
+                try {
+                    const resRef = doc(db, 'artifacts', appId, 'public', 'data', 'exam_results', resultId);
+                    await setDoc(resRef, record);
+                    showToast(`Nota de ${studentName} (${record.score.toFixed(1)}) salva na nuvem!`, 'success');
+                } catch (err) {
+                    console.error(err);
+                    showToast('Erro ao salvar nota na nuvem.', 'error');
+                    return;
+                }
+            } else {
+                state.results.unshift(record);
+                renderResultsTab();
+                showToast(`Nota de ${studentName} salva!`, 'success');
+            }
+
+            document.getElementById('btn-save-result').disabled = true;
+            document.getElementById('scan-status-pill').textContent = 'Salvo na nuvem ✓';
+            document.getElementById('scan-status-pill').className = 'text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-600 text-white';
+        });
+
+        // =========================================================================
+        // 7. ABA 3: ESTATÍSTICAS, EXPORTAÇÃO E BACKUP
+        // =========================================================================
+        function renderResultsTab() {
+            const exam = getActiveExam();
+            if (!exam) return;
+
+            const examResults = state.results.filter(r => r.examId === exam.id);
+            const count = examResults.length;
+
+            document.getElementById('stat-total-students').textContent = count;
+
+            if (count === 0) {
+                document.getElementById('stat-avg-score').textContent = '0.0';
+                document.getElementById('stat-max-score').textContent = '0.0';
+                document.getElementById('stat-min-score').textContent = '0.0';
+                document.getElementById('question-accuracy-list').innerHTML =
+                    `<p class="text-xs text-slate-400 text-center py-6">Nenhum resultado salvo para esta prova ainda.</p>`;
+                document.getElementById('students-results-tbody').innerHTML = `
+                    <tr><td colspan="4" class="py-8 text-center text-xs text-slate-400">
+                        Corrija o primeiro cartão na aba "Corrigir com IA" para ver a lista aqui.
+                    </td></tr>`;
+                return;
+            }
+
+            const scores = examResults.map(r => r.score);
+            const avg = scores.reduce((a, b) => a + b, 0) / count;
+            const max = Math.max(...scores);
+            const min = Math.min(...scores);
+
+            document.getElementById('stat-avg-score').textContent = avg.toFixed(1);
+            document.getElementById('stat-max-score').textContent = max.toFixed(1);
+            document.getElementById('stat-min-score').textContent = min.toFixed(1);
+
+            const accuracyHtml = exam.questions.map((q) => {
+                let hits = 0;
+                examResults.forEach(r => {
+                    const parsedAns = typeof r.answers === 'string' ? JSON.parse(r.answers) : r.answers;
+                    const found = parsedAns.find(a => a.num === q.num);
+                    if (q.type === 'open') {
+                        if (found && (found.openScore || 0) >= 0.7) hits++;
+                    } else {
+                        if (found && found.selected === q.answer) hits++;
+                    }
+                });
+                const pct = Math.round((hits / count) * 100);
+                const barColor = pct >= 70 ? 'bg-emerald-500' : pct >= 40 ? 'bg-amber-500' : 'bg-rose-500';
+                return `
+                    <div class="space-y-1">
+                        <div class="flex justify-between text-xs font-semibold">
+                            <span>Questão ${String(q.num).padStart(2, '0')} (${q.type === 'open' ? 'Aberta' : `Gab: ${q.answer}`})</span>
+                            <span>${pct}% (${hits}/${count})</span>
+                        </div>
+                        <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                            <div class="${barColor} h-full rounded-full transition-all" style="width: ${pct}%"></div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+            document.getElementById('question-accuracy-list').innerHTML = accuracyHtml;
+
+            const tbody = document.getElementById('students-results-tbody');
+            tbody.innerHTML = examResults.map(r => `
+                <tr class="hover:bg-slate-50">
+                    <td class="py-2.5 px-2 font-bold text-slate-900">${r.studentName}</td>
+                    <td class="py-2.5 px-2 text-center font-semibold text-slate-600">${r.correctCount}/${r.totalQuestions}</td>
+                    <td class="py-2.5 px-2 text-center">
+                        <span class="px-2 py-0.5 rounded-full text-xs font-extrabold ${
+                            r.score >= (r.totalScore * 0.6) ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                        }">
+                            ${Number(r.score).toFixed(1)}
+                        </span>
+                    </td>
+                    <td class="py-2.5 px-2 text-right">
+                        <button onclick="deleteStudentResult('${r.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" title="Excluir nota">
+                            <i data-lucide="trash-2" class="w-4 h-4"></i>
+                        </button>
+                    </td>
+                </tr>
+            `).join('');
+            lucide.createIcons();
+        }
+
+        window.deleteStudentResult = function(resultId) {
+            showConfirmModal('Excluir Nota', 'Deseja remover este resultado da turma?', async () => {
+                if (currentUser && db) {
+                    await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'exam_results', resultId));
+                }
+                state.results = state.results.filter(r => r.id !== resultId);
+                renderResultsTab();
+                showToast('Nota removida.', 'info');
+            });
+        };
+
+        document.getElementById('btn-export-csv').addEventListener('click', () => {
+            const exam = getActiveExam();
+            if (!exam) return;
+            const examResults = state.results.filter(r => r.examId === exam.id);
+            if (!examResults.length) {
+                showToast('Nenhum resultado para exportar.', 'warning');
+                return;
+            }
+            const header = 'Aluno,Turma,Acertos,Total Questoes,Nota\n';
+            const rows = examResults.map(r =>
+                `"${r.studentName}","${r.studentClass}",${r.correctCount},${r.totalQuestions},${Number(r.score).toFixed(1)}`
+            ).join('\n');
+            const blob = new Blob(['\uFEFF' + header + rows], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `notas_${exam.id}.csv`;
+            a.click();
+            URL.revokeObjectURL(url);
+        });
+
+        document.getElementById('btn-export-json').addEventListener('click', () => {
+            const backup = { exams: state.exams, results: state.results, exportedAt: new Date().toISOString() };
+            const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `backup_prova_flash_${Date.now()}.json`;
+            a.click();
+            URL.revokeObjectURL(url);
+        });
+
+        document.getElementById('import-json-input').addEventListener('change', (e) => {
+            const file = e.target.files?.[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = async (ev) => {
+                try {
+                    const data = JSON.parse(ev.target.result);
+                    if (Array.isArray(data.exams)) {
+                        for (const ex of data.exams) {
+                            await saveExamToCloud(ex, true);
+                        }
+                    }
+                    if (Array.isArray(data.results) && currentUser && db) {
+                        for (const res of data.results) {
+                            if (res.id) {
+                                await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'exam_results', res.id), res);
+                            }
+                        }
+                    }
+                    showToast('Backup restaurado com sucesso!', 'success');
+                } catch (err) {
+                    showToast('Arquivo JSON inválido.', 'error');
+                }
+            };
+            reader.readAsText(file);
+            e.target.value = '';
+        });
+
+        document.getElementById('btn-clear-results').addEventListener('click', () => {
+            const exam = getActiveExam();
+            if (!exam) return;
+            showConfirmModal('Limpar Turma', `Deseja apagar todas as notas salvas para "${exam.title}"?`, async () => {
+                const toDelete = state.results.filter(r => r.examId === exam.id);
+                if (currentUser && db) {
+                    for (const r of toDelete) {
+                        await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'exam_results', r.id));
+                    }
+                }
+                state.results = state.results.filter(r => r.examId !== exam.id);
+                renderResultsTab();
+                showToast('Resultados da turma apagados.', 'info');
+            });
+        });
+
+        // Inicialização ao carregar a página
+        window.addEventListener('DOMContentLoaded', () => {
+            lucide.createIcons();
+            initCloudSync();
+        });
+    </script>
+</body>
+</html>
