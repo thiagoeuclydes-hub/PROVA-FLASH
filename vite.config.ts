@@ -31,10 +31,6 @@ export default defineConfig(() => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
-        '@tensorflow/tfjs-tflite': path.resolve(
-          __dirname,
-          'node_modules/@tensorflow/tfjs-tflite/dist/tf-tflite.fesm.js'
-        ),
       },
     },
     server: {

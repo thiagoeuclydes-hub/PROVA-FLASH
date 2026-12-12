@@ -36,6 +36,7 @@ import {
   DEFAULT_TFLITE_MODEL_URL,
   loadExternalTfliteModel,
   loadTfliteModelFromFile,
+  readSheetTextWithTflite,
   runTfliteInferenceOnImage,
   TfliteModelNotFoundError,
   type TfliteModelMetadata,
@@ -223,10 +224,13 @@ export function ScannerTab({
     'loading'
   );
   const [modelMetadata, setModelMetadata] = useState<TfliteModelMetadata | null>(null);
-  const [modelMessage, setModelMessage] = useState<string>('Verificando /modelo.tflite...');
+  const [modelMessage, setModelMessage] = useState<string>(
+    `Verificando ${DEFAULT_TFLITE_MODEL_URL}...`
+  );
   const [lastInference, setLastInference] = useState<{
     inferenceMs: number;
     decodedFromModel: boolean;
+    summary?: string;
     outputs: TfliteOutputTensorData[];
   } | null>(null);
 
@@ -264,18 +268,20 @@ export function ScannerTab({
     async (forceReload = false) => {
       setModelStatus('loading');
       setModelMessage(`Carregando ${DEFAULT_TFLITE_MODEL_URL}...`);
-      const res = await loadExternalTfliteModel(DEFAULT_TFLITE_MODEL_URL, forceReload);
+      const res = await loadExternalTfliteModel(undefined, forceReload);
       if (res.status === 'loaded') {
         setModelStatus('loaded');
         setModelMetadata(res.metadata);
         const inputSummary = res.metadata.inputs
           .map((i) => `[${i.shape.join('×')}] ${i.dtype}`)
           .join(', ');
+        const modeLabel =
+          res.metadata.mode === 'letter-ocr' ? 'OCR Letras A–Z' : 'Classificador de folha';
         setModelMessage(
-          `Modelo pronto (${Math.round(res.metadata.byteSize / 1024)} KB · entrada ${inputSummary})`
+          `Modelo pronto (${Math.round(res.metadata.byteSize / 1024)} KB · ${modeLabel} · entrada ${inputSummary})`
         );
         if (forceReload) {
-          onNotify('Modelo /modelo.tflite carregado no navegador!', 'success');
+          onNotify(`Modelo ${res.metadata.url} carregado no navegador!`, 'success');
         }
       } else if (res.status === 'missing') {
         setModelStatus('missing');
@@ -339,77 +345,144 @@ export function ScannerTab({
       dataUrl: string,
       targetExam: Exam
     ): Promise<{
+      studentName: string;
       answers: ScannedAnswer[];
-      source: 'tflite' | 'omr' | 'manual';
+      source: 'tflite-omr' | 'tflite' | 'omr' | 'manual';
       omrDetected: boolean;
       openCount: number;
       objectiveReadCount: number;
       inference?: {
         inferenceMs: number;
         decodedFromModel: boolean;
+        summary?: string;
         outputs: TfliteOutputTensorData[];
       };
     }> => {
-      try {
-        const result = await runTfliteInferenceOnImage(dataUrl, targetExam);
+      const modelRes = await loadExternalTfliteModel();
+      if (modelRes.status === 'loaded') {
         setModelStatus('loaded');
-        setModelMetadata(result.modelMetadata);
+        setModelMetadata(modelRes.metadata);
 
-        if (result.decodedFromModel) {
+        if (modelRes.metadata.mode === 'letter-ocr') {
+          const [omr, textRes] = await Promise.all([
+            readAnswerSheetOmrFromDataUrl(dataUrl, targetExam),
+            readSheetTextWithTflite(dataUrl, targetExam),
+          ]);
+
+          if (!omr.detected) {
+            return {
+              studentName: '',
+              answers: createBlankScannedAnswers(targetExam),
+              source: 'manual',
+              omrDetected: false,
+              openCount: omr.openCount,
+              objectiveReadCount: 0,
+            };
+          }
+
+          const mergedAnswers: ScannedAnswer[] = omr.answers.map((ans) => {
+            if (ans.type !== 'open') return ans;
+            const openRead = textRes?.openTexts[ans.num];
+            if (!openRead) return ans;
+            return {
+              ...ans,
+              writtenText: openRead.writtenText,
+              openScore: openRead.autoScore,
+              feedback: openRead.feedback,
+            };
+          });
+
+          const openReadCount = mergedAnswers.filter(
+            (a) => a.type === 'open' && a.writtenText.trim().length > 0
+          ).length;
+
           return {
-            answers: result.answers,
-            source: 'tflite',
+            studentName: textRes?.studentName || '',
+            answers: mergedAnswers,
+            source: 'tflite-omr',
             omrDetected: true,
-            openCount: targetExam.questions.filter((q) => q.type === 'open').length,
-            objectiveReadCount: result.answers.filter((a) => a.type === 'objective' && a.selected)
-              .length,
+            openCount: omr.openCount,
+            objectiveReadCount: omr.objectiveReadCount,
+            inference: textRes
+              ? {
+                  inferenceMs: textRes.inferenceMs,
+                  decodedFromModel: true,
+                  summary: `${textRes.boxesRead} letra(s) lida(s) em caixas · ${omr.objectiveReadCount} objetiva(s) · ${openReadCount} aberta(s)`,
+                  outputs: [],
+                }
+              : undefined,
+          };
+        }
+      } else if (modelRes.status === 'missing') {
+        setModelStatus('missing');
+        setModelMetadata(null);
+        setModelMessage(modelRes.message);
+      } else {
+        setModelStatus('error');
+        setModelMetadata(null);
+        setModelMessage(modelRes.message);
+      }
+
+      // Sheet-classifier model or fallback OMR-only
+      if (modelRes.status === 'loaded') {
+        try {
+          const result = await runTfliteInferenceOnImage(dataUrl, targetExam);
+          if (result.decodedFromModel) {
+            return {
+              studentName: '',
+              answers: result.answers,
+              source: 'tflite',
+              omrDetected: true,
+              openCount: targetExam.questions.filter((q) => q.type === 'open').length,
+              objectiveReadCount: result.answers.filter((a) => a.type === 'objective' && a.selected)
+                .length,
+              inference: {
+                inferenceMs: result.inferenceMs,
+                decodedFromModel: result.decodedFromModel,
+                outputs: result.outputs,
+              },
+            };
+          }
+          const omr = await readAnswerSheetOmrFromDataUrl(dataUrl, targetExam);
+          return {
+            studentName: '',
+            answers: omr.detected ? omr.answers : result.answers,
+            source: omr.detected ? 'omr' : 'tflite',
+            omrDetected: omr.detected,
+            openCount: omr.openCount,
+            objectiveReadCount: omr.objectiveReadCount,
             inference: {
               inferenceMs: result.inferenceMs,
               decodedFromModel: result.decodedFromModel,
               outputs: result.outputs,
             },
           };
+        } catch (err) {
+          if (!(err instanceof TfliteModelNotFoundError)) {
+            throw err;
+          }
         }
+      }
 
-        const omr = await readAnswerSheetOmrFromDataUrl(dataUrl, targetExam);
+      const omr = await readAnswerSheetOmrFromDataUrl(dataUrl, targetExam);
+      if (omr.detected) {
         return {
-          answers: omr.detected ? omr.answers : result.answers,
-          source: omr.detected ? 'omr' : 'tflite',
-          omrDetected: omr.detected,
+          studentName: '',
+          answers: omr.answers,
+          source: 'omr',
+          omrDetected: true,
           openCount: omr.openCount,
           objectiveReadCount: omr.objectiveReadCount,
-          inference: {
-            inferenceMs: result.inferenceMs,
-            decodedFromModel: result.decodedFromModel,
-            outputs: result.outputs,
-          },
         };
-      } catch (err) {
-        if (err instanceof TfliteModelNotFoundError) {
-          setModelStatus('missing');
-          setModelMetadata(null);
-          setModelMessage(err.message);
-
-          const omr = await readAnswerSheetOmrFromDataUrl(dataUrl, targetExam);
-          if (omr.detected) {
-            return {
-              answers: omr.answers,
-              source: 'omr',
-              omrDetected: true,
-              openCount: omr.openCount,
-              objectiveReadCount: omr.objectiveReadCount,
-            };
-          }
-          return {
-            answers: createBlankScannedAnswers(targetExam),
-            source: 'manual',
-            omrDetected: false,
-            openCount: omr.openCount,
-            objectiveReadCount: 0,
-          };
-        }
-        throw err;
       }
+      return {
+        studentName: '',
+        answers: createBlankScannedAnswers(targetExam),
+        source: 'manual',
+        omrDetected: false,
+        openCount: omr.openCount,
+        objectiveReadCount: 0,
+      };
     },
     []
   );
@@ -426,11 +499,21 @@ export function ScannerTab({
         if (graded.inference) {
           setLastInference(graded.inference);
         }
-        setStudentName('');
+        setStudentName(graded.studentName);
         setStudentCode('');
         setScannedAnswers(graded.answers);
 
-        if (graded.source === 'tflite' && graded.inference?.decodedFromModel) {
+        if (graded.source === 'tflite-omr') {
+          setScanStatusLabel(
+            `Leitura via ${modelMetadata?.url || DEFAULT_TFLITE_MODEL_URL} + OMR (${graded.inference?.inferenceMs ?? 0} ms) · ${targetExam.id}`
+          );
+          onNotify(
+            graded.studentName
+              ? `Cartão de ${graded.studentName} lido! Confira e salve a nota.`
+              : 'Cartão lido com o modelo .tflite e leitura óptica! Confira e salve.',
+            'success'
+          );
+        } else if (graded.source === 'tflite' && graded.inference?.decodedFromModel) {
           setScanStatusLabel(
             `Lido via TFLite (${graded.inference.inferenceMs} ms) · ${targetExam.id}`
           );
@@ -462,7 +545,7 @@ export function ScannerTab({
         isProcessingRef.current = false;
       }
     },
-    [gradeSheetImage, onNotify]
+    [gradeSheetImage, modelMetadata?.url, onNotify]
   );
 
   const processBatchQueue = useCallback(
@@ -497,7 +580,7 @@ export function ScannerTab({
 
             const graded = await gradeSheetImage(item.dataUrl, targetExam);
             const itemTotals = computeGradeTotals(graded.answers, targetExam);
-            const cleanName = 'ALUNO SEM NOME';
+            const cleanName = graded.studentName.trim().toUpperCase() || 'ALUNO SEM NOME';
 
             let nextStatus: BatchItemStatus = 'graded';
             if (autoSaveEnabled && graded.source !== 'manual') {
@@ -997,7 +1080,7 @@ export function ScannerTab({
         </div>
       </div>
 
-      {/* Status do modelo externo /modelo.tflite */}
+      {/* Status do modelo externo .tflite */}
       <div
         className={`rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 ${
           modelStatus === 'loaded'
@@ -1019,11 +1102,12 @@ export function ScannerTab({
           />
           <div className="min-w-0">
             <p className="text-xs font-bold">
-              Modelo local TFLite (<span className="font-mono">{DEFAULT_TFLITE_MODEL_URL}</span>)
+              Modelo local TFLite (
+              <span className="font-mono">{modelMetadata?.url || DEFAULT_TFLITE_MODEL_URL}</span>)
             </p>
             <p className="text-xs opacity-85 break-words">
               {modelStatus === 'missing'
-                ? 'Sem /modelo.tflite publicado — usando leitura óptica local das bolinhas automaticamente.'
+                ? 'Sem .tflite publicado — usando leitura óptica local das bolinhas automaticamente.'
                 : modelMessage}
             </p>
             {modelMetadata && modelMetadata.outputs.length > 0 && (
@@ -1056,7 +1140,7 @@ export function ScannerTab({
             className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-60 border border-slate-300 text-slate-800 text-xs font-semibold flex items-center gap-1.5 transition-colors"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${modelStatus === 'loading' ? 'animate-spin' : ''}`} />
-            <span>Recarregar /modelo.tflite</span>
+            <span>Recarregar</span>
           </button>
         </div>
       </div>
@@ -1638,6 +1722,9 @@ export function ScannerTab({
                     {lastInference.decodedFromModel ? 'Respostas decodificadas' : 'Tensores brutos'}
                   </span>
                 </div>
+                {lastInference.summary && (
+                  <p className="text-[11px] text-slate-600">{lastInference.summary}</p>
+                )}
                 {lastInference.outputs.map((out) => (
                   <p key={out.name} className="text-[11px] font-mono text-slate-600 truncate">
                     {out.name} [{out.shape.join('×')}]:{' '}

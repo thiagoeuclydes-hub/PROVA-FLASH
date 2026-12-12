@@ -1,10 +1,22 @@
-import '@tensorflow/tfjs-backend-cpu';
-import * as tf from '@tensorflow/tfjs-core';
-import * as tflite from '@tensorflow/tfjs-tflite';
+import {
+  CompiledModel,
+  Environment,
+  loadAndCompile,
+  loadLiteRt,
+  Tensor,
+  type DType,
+} from '@litertjs/core';
 import { OPTIONS, type Exam, type ScannedAnswer } from '../types';
+import {
+  extractSheetCharacterBoxesFromDataUrl,
+  type CharacterBoxPatch,
+} from './omrReader';
 
-export const DEFAULT_TFLITE_MODEL_URL = '/modelo.tflite';
-export const TFLITE_WASM_PATH = '/tflite/';
+export const DEFAULT_TFLITE_MODEL_URLS = ['/letras_ia.tflite', '/modelo.tflite'] as const;
+export const DEFAULT_TFLITE_MODEL_URL = DEFAULT_TFLITE_MODEL_URLS[0];
+export const LITERT_WASM_PATH = '/litert/';
+
+const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
 export interface TfliteTensorSpec {
   name: string;
@@ -12,9 +24,12 @@ export interface TfliteTensorSpec {
   dtype: string;
 }
 
+export type TfliteModelMode = 'letter-ocr' | 'sheet-classifier';
+
 export interface TfliteModelMetadata {
   url: string;
   byteSize: number;
+  mode: TfliteModelMode;
   inputs: TfliteTensorSpec[];
   outputs: TfliteTensorSpec[];
   loadedAt: number;
@@ -24,7 +39,7 @@ export type TfliteModelLoadResult =
   | {
       status: 'loaded';
       metadata: TfliteModelMetadata;
-      model: tflite.TFLiteModel;
+      model: CompiledModel;
     }
   | {
       status: 'missing';
@@ -51,6 +66,15 @@ export interface TfliteInferenceResult {
   modelMetadata: TfliteModelMetadata;
 }
 
+export interface TfliteSheetTextResult {
+  detected: boolean;
+  studentName: string;
+  openTexts: Record<number, { writtenText: string; autoScore: number; feedback: string }>;
+  inferenceMs: number;
+  boxesRead: number;
+  modelMetadata: TfliteModelMetadata;
+}
+
 export class TfliteModelNotFoundError extends Error {
   readonly url: string;
 
@@ -61,25 +85,19 @@ export class TfliteModelNotFoundError extends Error {
   }
 }
 
-let wasmConfigured = false;
+let litertLoadPromise: Promise<void> | null = null;
 let cachedEntry: {
   url: string;
-  model: tflite.TFLiteModel;
+  model: CompiledModel;
   metadata: TfliteModelMetadata;
 } | null = null;
 let inflightLoad: Promise<TfliteModelLoadResult> | null = null;
 
-function ensureTfliteRuntimeReady(): Promise<void> {
-  if (!wasmConfigured) {
-    tflite.setWasmPath(TFLITE_WASM_PATH);
-    wasmConfigured = true;
+function ensureLiteRtReady(): Promise<void> {
+  if (!litertLoadPromise) {
+    litertLoadPromise = loadLiteRt(LITERT_WASM_PATH).then(() => undefined);
   }
-  return (async () => {
-    if (tf.getBackend() !== 'cpu') {
-      await tf.setBackend('cpu');
-    }
-    await tf.ready();
-  })();
+  return litertLoadPromise;
 }
 
 function looksLikeHtmlDocument(buffer: ArrayBuffer): boolean {
@@ -92,27 +110,147 @@ function looksLikeHtmlDocument(buffer: ArrayBuffer): boolean {
   ) {
     start += 1;
   }
-  // HTML / XML / JSON responses start with '<' or '{'
   return bytes[start] === 0x3c || bytes[start] === 0x7b;
+}
+
+function detectModelMode(inputs: TfliteTensorSpec[], outputs: TfliteTensorSpec[]): TfliteModelMode {
+  const inShape = inputs[0]?.shape ?? [];
+  const outShape = outputs[0]?.shape ?? [];
+  const is28x28x1 =
+    inShape.length === 4 &&
+    Math.abs(inShape[1]) === 28 &&
+    Math.abs(inShape[2]) === 28 &&
+    Math.abs(inShape[3]) === 1;
+  const is26Letters =
+    (outShape.length === 2 && outShape[1] === 26) || (outShape.length === 1 && outShape[0] === 26);
+  if (is28x28x1 && is26Letters) {
+    return 'letter-ocr';
+  }
+  return 'sheet-classifier';
+}
+
+function extractMetadata(
+  url: string,
+  byteSize: number,
+  model: CompiledModel
+): TfliteModelMetadata {
+  const inputs: TfliteTensorSpec[] = model.getInputDetails().map((info) => ({
+    name: info.name,
+    shape: Array.from(info.shape),
+    dtype: info.dtype,
+  }));
+  const outputs: TfliteTensorSpec[] = model.getOutputDetails().map((info) => ({
+    name: info.name,
+    shape: Array.from(info.shape),
+    dtype: info.dtype,
+  }));
+  return {
+    url,
+    byteSize,
+    mode: detectModelMode(inputs, outputs),
+    inputs,
+    outputs,
+    loadedAt: Date.now(),
+  };
+}
+
+type LiteRtHandle = Tensor['liteRtTensorHandle'];
+
+interface InternalCompiledModelBridge {
+  liteRtCompiledModel?: {
+    run: (signatureIndex: number, inputTensors: LiteRtHandle[]) => Promise<LiteRtHandle[]>;
+  };
+  options?: {
+    environment?: Environment;
+  };
+}
+
+async function runCompiledModel(
+  model: CompiledModel,
+  inputTensors: Tensor[]
+): Promise<Tensor[]> {
+  const inputDetails = model.getInputDetails();
+  const hasDynamicDim = inputDetails.some((d) => Array.from(d.shape).some((s) => s < 0));
+
+  if (!hasDynamicDim) {
+    return model.run(inputTensors);
+  }
+
+  // LiteRT.js's high-level shape check rejects concrete [1, ...] tensors when the model
+  // signature uses -1 for dynamic batch dimensions; invoke the compiled WASM runner directly.
+  const bridge = model as unknown as InternalCompiledModelBridge;
+  if (!bridge.liteRtCompiledModel) {
+    return model.run(inputTensors);
+  }
+
+  const outHandles = await bridge.liteRtCompiledModel.run(
+    0,
+    inputTensors.map((t) => t.liteRtTensorHandle)
+  );
+  return outHandles.map((handle) => new Tensor(handle, bridge.options?.environment));
 }
 
 export function getCachedTfliteMetadata(): TfliteModelMetadata | null {
   return cachedEntry?.metadata ?? null;
 }
 
-export async function loadExternalTfliteModel(
-  url: string = DEFAULT_TFLITE_MODEL_URL,
-  forceReload = false
-): Promise<TfliteModelLoadResult> {
-  if (!forceReload && cachedEntry && (cachedEntry.url === url || cachedEntry.url.startsWith('local:'))) {
+async function tryFetchAndCompileUrl(url: string): Promise<TfliteModelLoadResult> {
+  const response = await fetch(url, { cache: 'no-store' });
+  if (response.status === 404) {
     return {
-      status: 'loaded',
-      metadata: cachedEntry.metadata,
-      model: cachedEntry.model,
+      status: 'missing',
+      url,
+      message: `Arquivo ${url} não encontrado.`,
+    };
+  }
+  if (!response.ok) {
+    return {
+      status: 'error',
+      url,
+      message: `Falha ao baixar ${url} (HTTP ${response.status}).`,
     };
   }
 
-  if (forceReload) {
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/html') || contentType.includes('application/json')) {
+    return {
+      status: 'missing',
+      url,
+      message: `Nenhum modelo .tflite publicado em ${url}.`,
+    };
+  }
+
+  const buffer = await response.arrayBuffer();
+  if (looksLikeHtmlDocument(buffer)) {
+    return {
+      status: 'missing',
+      url,
+      message: `Nenhum modelo .tflite válido encontrado em ${url}.`,
+    };
+  }
+
+  const bytes = new Uint8Array(buffer);
+  const model = await loadAndCompile(bytes, { accelerator: 'wasm' });
+  const metadata = extractMetadata(url, buffer.byteLength, model);
+  return { status: 'loaded', metadata, model };
+}
+
+export async function loadExternalTfliteModel(
+  preferredUrl?: string,
+  forceReload = false
+): Promise<TfliteModelLoadResult> {
+  if (!forceReload && cachedEntry) {
+    if (!preferredUrl || cachedEntry.url === preferredUrl || cachedEntry.url.startsWith('local:')) {
+      return {
+        status: 'loaded',
+        metadata: cachedEntry.metadata,
+        model: cachedEntry.model,
+      };
+    }
+  }
+
+  if (forceReload && cachedEntry) {
+    cachedEntry.model.delete();
     cachedEntry = null;
   }
 
@@ -120,73 +258,54 @@ export async function loadExternalTfliteModel(
     return inflightLoad;
   }
 
+  const urlsToTry = preferredUrl
+    ? [preferredUrl]
+    : [...DEFAULT_TFLITE_MODEL_URLS];
+
   const promise = (async (): Promise<TfliteModelLoadResult> => {
     try {
-      await ensureTfliteRuntimeReady();
+      await ensureLiteRtReady();
 
-      const response = await fetch(url, { cache: 'no-store' });
-      if (response.status === 404) {
-        return {
-          status: 'missing',
-          url,
-          message: `Arquivo ${url} não encontrado. Coloque seu modelo em public/modelo.tflite.`,
-        };
-      }
-      if (!response.ok) {
-        return {
-          status: 'error',
-          url,
-          message: `Falha ao baixar ${url} (HTTP ${response.status}).`,
-        };
-      }
-
-      const contentType = (response.headers.get('content-type') || '').toLowerCase();
-      if (contentType.includes('text/html') || contentType.includes('application/json')) {
-        return {
-          status: 'missing',
-          url,
-          message: `Nenhum modelo .tflite publicado em ${url}. Adicione o arquivo em public/modelo.tflite.`,
-        };
-      }
-
-      const buffer = await response.arrayBuffer();
-      if (looksLikeHtmlDocument(buffer)) {
-        return {
-          status: 'missing',
-          url,
-          message: `Nenhum modelo .tflite válido encontrado em ${url}.`,
-        };
+      let lastError: TfliteModelLoadResult | null = null;
+      for (const candidateUrl of urlsToTry) {
+        try {
+          const result = await tryFetchAndCompileUrl(candidateUrl);
+          if (result.status === 'loaded') {
+            cachedEntry = {
+              url: candidateUrl,
+              model: result.model,
+              metadata: result.metadata,
+            };
+            return result;
+          }
+          if (result.status === 'error') {
+            lastError = result;
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Erro desconhecido ao inicializar .tflite.';
+          lastError = {
+            status: 'error',
+            url: candidateUrl,
+            message: `Erro ao inicializar ${candidateUrl}: ${msg}`,
+          };
+        }
       }
 
-      const model = await tflite.loadTFLiteModel(buffer);
-      const metadata: TfliteModelMetadata = {
-        url,
-        byteSize: buffer.byteLength,
-        inputs: model.inputs.map((info) => ({
-          name: info.name,
-          shape: [...(info.shape ?? [])],
-          dtype: String(info.dtype),
-        })),
-        outputs: model.outputs.map((info) => ({
-          name: info.name,
-          shape: [...(info.shape ?? [])],
-          dtype: String(info.dtype),
-        })),
-        loadedAt: Date.now(),
-      };
+      if (lastError) {
+        return lastError;
+      }
 
-      cachedEntry = { url, model, metadata };
       return {
-        status: 'loaded',
-        metadata,
-        model,
+        status: 'missing',
+        url: urlsToTry[0],
+        message: 'Nenhum arquivo .tflite encontrado em public/letras_ia.tflite ou public/modelo.tflite.',
       };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Erro desconhecido ao carregar modelo TFLite.';
+      const msg = err instanceof Error ? err.message : 'Erro ao iniciar motor LiteRT WebAssembly.';
       return {
         status: 'error',
-        url,
-        message: `Erro ao inicializar ${url}: ${msg}`,
+        url: urlsToTry[0],
+        message: msg,
       };
     } finally {
       inflightLoad = null;
@@ -200,7 +319,7 @@ export async function loadExternalTfliteModel(
 export async function loadTfliteModelFromFile(file: File): Promise<TfliteModelLoadResult> {
   const sourceLabel = `local:${file.name}`;
   try {
-    await ensureTfliteRuntimeReady();
+    await ensureLiteRtReady();
     const buffer = await file.arrayBuffer();
     if (looksLikeHtmlDocument(buffer)) {
       return {
@@ -210,23 +329,13 @@ export async function loadTfliteModelFromFile(file: File): Promise<TfliteModelLo
       };
     }
 
-    const model = await tflite.loadTFLiteModel(buffer);
-    const metadata: TfliteModelMetadata = {
-      url: sourceLabel,
-      byteSize: buffer.byteLength,
-      inputs: model.inputs.map((info) => ({
-        name: info.name,
-        shape: [...(info.shape ?? [])],
-        dtype: String(info.dtype),
-      })),
-      outputs: model.outputs.map((info) => ({
-        name: info.name,
-        shape: [...(info.shape ?? [])],
-        dtype: String(info.dtype),
-      })),
-      loadedAt: Date.now(),
-    };
+    const bytes = new Uint8Array(buffer);
+    const model = await loadAndCompile(bytes, { accelerator: 'wasm' });
+    const metadata = extractMetadata(sourceLabel, buffer.byteLength, model);
 
+    if (cachedEntry) {
+      cachedEntry.model.delete();
+    }
     cachedEntry = { url: sourceLabel, model, metadata };
     return {
       status: 'loaded',
@@ -243,6 +352,147 @@ export async function loadTfliteModelFromFile(file: File): Promise<TfliteModelLo
   }
 }
 
+async function classifyLetterBoxes(
+  model: CompiledModel,
+  boxes: Array<CharacterBoxPatch | null>
+): Promise<{ text: string; nonEmptyCount: number }> {
+  let raw = '';
+  let nonEmptyCount = 0;
+
+  for (const box of boxes) {
+    if (!box) {
+      raw += ' ';
+      continue;
+    }
+
+    nonEmptyCount += 1;
+    const inputTensor = new Tensor(box.patch, [1, 28, 28, 1], 'float32');
+    let outputTensors: Tensor[] = [];
+    try {
+      outputTensors = await runCompiledModel(model, [inputTensor]);
+      if (outputTensors.length > 0) {
+        const probs = await outputTensors[0].data();
+        let bestIdx = 0;
+        let bestVal = -Infinity;
+        for (let i = 0; i < Math.min(26, probs.length); i++) {
+          const v = Number(probs[i]);
+          if (v > bestVal) {
+            bestVal = v;
+            bestIdx = i;
+          }
+        }
+        raw += ALPHABET[bestIdx] || '?';
+      } else {
+        raw += '?';
+      }
+    } finally {
+      inputTensor.delete();
+      for (const out of outputTensors) {
+        out.delete();
+      }
+    }
+  }
+
+  return {
+    text: raw.replace(/\s+/g, ' ').trim(),
+    nonEmptyCount,
+  };
+}
+
+function normalizePortugueseCompare(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+function scoreOpenTextSimilarity(predicted: string, expected: string): { score: number; feedback: string } {
+  const cleanPred = normalizePortugueseCompare(predicted);
+  const cleanExp = normalizePortugueseCompare(expected);
+  if (!cleanExp) {
+    return { score: 0, feedback: cleanPred ? 'Texto lido — atribua a nota (0%, 50%, 100%)' : '' };
+  }
+  if (!cleanPred) {
+    return { score: 0, feedback: 'Sem resposta nas caixas' };
+  }
+  if (cleanPred === cleanExp) {
+    return { score: 1, feedback: 'Correspondência exata com o gabarito' };
+  }
+
+  // Levenshtein ratio for tolerance to occasional handwritten letter confusion
+  const n = cleanPred.length;
+  const m = cleanExp.length;
+  const dp: number[] = Array.from({ length: m + 1 }, (_, j) => j);
+  for (let i = 1; i <= n; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= m; j++) {
+      const tmp = dp[j];
+      const cost = cleanPred[i - 1] === cleanExp[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = tmp;
+    }
+  }
+  const dist = dp[m];
+  const sim = 1 - dist / Math.max(n, m);
+
+  if (sim >= 0.72) {
+    return { score: 1, feedback: `Leitura local compatível (${Math.round(sim * 100)}%) — confira` };
+  }
+  if (sim >= 0.45) {
+    return { score: 0.5, feedback: `Parcialmente compatível (${Math.round(sim * 100)}%) — confira` };
+  }
+  return { score: 0, feedback: 'Divergente do gabarito — confira' };
+}
+
+export async function readSheetTextWithTflite(
+  dataUrl: string,
+  targetExam: Exam
+): Promise<TfliteSheetTextResult | null> {
+  const loadResult = await loadExternalTfliteModel();
+  if (loadResult.status !== 'loaded' || loadResult.metadata.mode !== 'letter-ocr') {
+    return null;
+  }
+
+  const t0 = performance.now();
+  const extracted = await extractSheetCharacterBoxesFromDataUrl(dataUrl, targetExam);
+  if (!extracted.detected) {
+    return {
+      detected: false,
+      studentName: '',
+      openTexts: {},
+      inferenceMs: Math.round((performance.now() - t0) * 10) / 10,
+      boxesRead: 0,
+      modelMetadata: loadResult.metadata,
+    };
+  }
+
+  const nameRes = await classifyLetterBoxes(loadResult.model, extracted.nameBoxes);
+  let boxesRead = nameRes.nonEmptyCount;
+
+  const openTexts: TfliteSheetTextResult['openTexts'] = {};
+  for (const openQ of extracted.openQuestionBoxes) {
+    const qRes = await classifyLetterBoxes(loadResult.model, openQ.boxes);
+    boxesRead += qRes.nonEmptyCount;
+    const { score, feedback } = scoreOpenTextSimilarity(qRes.text, openQ.expectedAnswer);
+    openTexts[openQ.questionNum] = {
+      writtenText: qRes.text,
+      autoScore: score,
+      feedback,
+    };
+  }
+
+  return {
+    detected: true,
+    studentName: nameRes.text,
+    openTexts,
+    inferenceMs: Math.round((performance.now() - t0) * 10) / 10,
+    boxesRead,
+    modelMetadata: loadResult.metadata,
+  };
+}
+
 interface ResolvedInputLayout {
   height: number;
   width: number;
@@ -254,9 +504,9 @@ interface ResolvedInputLayout {
 function resolveInputLayout(shape: number[]): ResolvedInputLayout {
   if (shape.length === 4) {
     const [, d1, d2, d3] = shape;
-    if ((d1 === 1 || d1 === 3) && d3 !== 1 && d3 !== 3) {
+    if ((Math.abs(d1) === 1 || Math.abs(d1) === 3) && Math.abs(d3) !== 1 && Math.abs(d3) !== 3) {
       return {
-        channels: d1 === 1 ? 1 : 3,
+        channels: Math.abs(d1) === 1 ? 1 : 3,
         height: d2 > 0 ? d2 : 224,
         width: d3 > 0 ? d3 : 224,
         hasBatchDim: true,
@@ -266,7 +516,7 @@ function resolveInputLayout(shape: number[]): ResolvedInputLayout {
     return {
       height: d1 > 0 ? d1 : 224,
       width: d2 > 0 ? d2 : 224,
-      channels: d3 === 1 ? 1 : 3,
+      channels: Math.abs(d3) === 1 ? 1 : 3,
       hasBatchDim: true,
       isNchw: false,
     };
@@ -274,9 +524,9 @@ function resolveInputLayout(shape: number[]): ResolvedInputLayout {
 
   if (shape.length === 3) {
     const [d0, d1, d2] = shape;
-    if ((d0 === 1 || d0 === 3) && d2 !== 1 && d2 !== 3) {
+    if ((Math.abs(d0) === 1 || Math.abs(d0) === 3) && Math.abs(d2) !== 1 && Math.abs(d2) !== 3) {
       return {
-        channels: d0 === 1 ? 1 : 3,
+        channels: Math.abs(d0) === 1 ? 1 : 3,
         height: d1 > 0 ? d1 : 224,
         width: d2 > 0 ? d2 : 224,
         hasBatchDim: false,
@@ -286,7 +536,7 @@ function resolveInputLayout(shape: number[]): ResolvedInputLayout {
     return {
       height: d0 > 0 ? d0 : 224,
       width: d1 > 0 ? d1 : 224,
-      channels: d2 === 1 ? 1 : 3,
+      channels: Math.abs(d2) === 1 ? 1 : 3,
       hasBatchDim: false,
       isNchw: false,
     };
@@ -459,11 +709,11 @@ function decodeOutputsToAnswers(
 export async function runTfliteInferenceOnImage(
   dataUrl: string,
   targetExam: Exam,
-  modelUrl: string = DEFAULT_TFLITE_MODEL_URL
+  modelUrl?: string
 ): Promise<TfliteInferenceResult> {
   const loadResult = await loadExternalTfliteModel(modelUrl);
   if (loadResult.status === 'missing') {
-    throw new TfliteModelNotFoundError(modelUrl, loadResult.message);
+    throw new TfliteModelNotFoundError(loadResult.url, loadResult.message);
   }
   if (loadResult.status === 'error') {
     throw new Error(loadResult.message);
@@ -486,54 +736,54 @@ export async function runTfliteInferenceOnImage(
     throw new Error('Falha ao preparar canvas para inferência TFLite.');
   }
   ctx.drawImage(img, 0, 0, layout.width, layout.height);
+  const rgba = ctx.getImageData(0, 0, layout.width, layout.height).data;
 
-  const tensorsToDispose: tf.Tensor[] = [];
+  const pixelCount = layout.width * layout.height;
+  const elemCount = pixelCount * layout.channels;
+  const f32 = new Float32Array(elemCount);
+
+  for (let i = 0; i < pixelCount; i++) {
+    const r = rgba[i * 4];
+    const g = rgba[i * 4 + 1];
+    const b = rgba[i * 4 + 2];
+    if (layout.channels === 1) {
+      f32[i] = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    } else if (layout.isNchw) {
+      f32[i] = r / 255;
+      f32[pixelCount + i] = g / 255;
+      f32[pixelCount * 2 + i] = b / 255;
+    } else {
+      f32[i * 3] = r / 255;
+      f32[i * 3 + 1] = g / 255;
+      f32[i * 3 + 2] = b / 255;
+    }
+  }
+
+  const concreteShape = primaryInput.shape.map((d) => (d < 0 ? 1 : d));
+  const dtype: DType = primaryInput.dtype === 'uint8' ? 'uint8' : primaryInput.dtype === 'int32' ? 'int32' : 'float32';
+  const typedData =
+    dtype === 'uint8'
+      ? Uint8Array.from(f32, (v) => Math.round(v * 255))
+      : dtype === 'int32'
+      ? Int32Array.from(f32, (v) => Math.round(v * 255))
+      : f32;
+
+  const inputTensor = new Tensor(typedData, concreteShape, dtype);
+  let outputTensors: Tensor[] = [];
+
   try {
-    const inputTensor = tf.tidy(() => {
-      let t: tf.Tensor = tf.browser.fromPixels(canvas, layout.channels);
-      if (layout.isNchw) {
-        t = tf.transpose(t, [2, 0, 1]);
-      }
-
-      if (primaryInput.dtype === 'int32') {
-        t = tf.cast(t, 'int32');
-      } else if (primaryInput.dtype === 'bool') {
-        t = tf.greater(t, 127);
-      } else {
-        t = tf.div(tf.cast(t, 'float32'), 255);
-      }
-
-      return layout.hasBatchDim ? tf.expandDims(t, 0) : t;
-    });
-    tensorsToDispose.push(inputTensor);
-
     const t0 = performance.now();
-    const rawOutput = model.predict(inputTensor);
+    outputTensors = await runCompiledModel(model, [inputTensor]);
     const inferenceMs = Math.round((performance.now() - t0) * 10) / 10;
 
-    const outputEntries: Array<[string, tf.Tensor]> = [];
-    if (rawOutput instanceof tf.Tensor) {
-      outputEntries.push([metadata.outputs[0]?.name || 'output_0', rawOutput]);
-      tensorsToDispose.push(rawOutput);
-    } else if (Array.isArray(rawOutput)) {
-      rawOutput.forEach((tensor, idx) => {
-        outputEntries.push([metadata.outputs[idx]?.name || `output_${idx}`, tensor]);
-        tensorsToDispose.push(tensor);
-      });
-    } else {
-      for (const [name, tensor] of Object.entries(rawOutput)) {
-        outputEntries.push([name, tensor]);
-        tensorsToDispose.push(tensor);
-      }
-    }
-
     const outputs: TfliteOutputTensorData[] = [];
-    for (const [name, tensor] of outputEntries) {
-      const typedArray = await tensor.data();
+    for (let idx = 0; idx < outputTensors.length; idx++) {
+      const outTensor = outputTensors[idx];
+      const typedArray = await outTensor.data();
       outputs.push({
-        name,
-        shape: [...tensor.shape],
-        values: Array.from(typedArray),
+        name: metadata.outputs[idx]?.name || `output_${idx}`,
+        shape: Array.from(outTensor.shape),
+        values: Array.from(typedArray as Float32Array),
       });
     }
 
@@ -546,6 +796,9 @@ export async function runTfliteInferenceOnImage(
       modelMetadata: metadata,
     };
   } finally {
-    tf.dispose(tensorsToDispose);
+    inputTensor.delete();
+    for (const out of outputTensors) {
+      out.delete();
+    }
   }
 }
